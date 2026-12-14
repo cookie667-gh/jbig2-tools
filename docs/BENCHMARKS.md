@@ -15,6 +15,35 @@ python3 tests/bench_vs_orig.py /path/to/Corpus100
 
 The first command generates its own periodic 4×4 image. The Corpus100 runs require a local corpus with the five directories named in the v3.1.1 table. The historical corpus and a versioned manifest of its inputs are outside this repository. Measurements from a local substitute can characterize the build, while the figures in the historical tables depend on the original files and hardware.
 
+### Extended corpus regression
+
+Use the local archive contents as an external fixture directory. The supplied set contains 77 PNGs in `Corpus100_Gray`, 23 in `Scans`, and two standalone PNGs. The SHA-256 of the reassembled ZIP is `428902fdcf0e6b46f70c59626c22b342517824ae2f8cb9b05e169a4ee4187a1b`.
+
+```bash
+python3 tests/corpus_selftest.py /path/to/unpacked/Projekte \
+  --build build --smart-dither /path/to/smart-dither \
+  --baseline-library /path/to/baseline/libjbig2.so
+```
+
+The runner reuses 1-bit PNGs directly and prepares grayscale and color inputs with `smart-dither` at 300 DPI. For an already prepared directory of 1-bit images, omit `--smart-dither`. Pin the same `smart-dither` revision and settings when comparing runs. Omit `--baseline-library` to check a single build. On Windows, pass the build directory containing `jbig2-cli.exe` and `jbig2_wic.dll` and, for comparison, the baseline DLL path.
+
+Each input is encoded through the C API and the CLI across all profiles. The runner checks byte equality between those entry points, decoded dimensions, and bit-exact roundtrips for the lossless profiles. It reports changed pixels for `lossy-safe`. The optional baseline comparison uses the same prepared pixels. Timings are sums of per-image median C API encode times and exclude preparation, CLI startup and decoding. Keep the fixture directory outside the checkout so the same private inputs can be reused across revisions.
+
+#### First extended-corpus run
+
+Linux x64 Release build at `1c95b8c` compared with `6a0c9c7`. The 102 images were prepared once using `smart-dither` v0.8.4 (`bcdae09`) and encoded three times per profile and build. Each current encoded stream matched its baseline byte for byte.
+
+| Profile | Output bytes, either build | Baseline encode | Current encode | Changed pixels in current roundtrips |
+|---|---:|---:|---:|---:|
+| `balanced` | 15,046,398 | 2.390 s | 2.439 s | 0 |
+| `fast` | 15,075,731 | 2.195 s | 2.192 s | 0 |
+| `lossy-safe` | 14,939,510 | 2.464 s | 2.427 s | 155,126 (worst file 0.471%) |
+| `halftone` | 15,075,731 | 2.193 s | 2.215 s | 0 |
+
+This preparation produced the same `halftone` output as `fast` for this input set. The synthetic 4×4 pattern in the standard self-test covers the halftone-specific path.
+
+A separate application test used seven multi-page documents (100 pages). Both `balanced` and `fast` produced byte-identical streams against the baseline. The sums of five-run document medians were 1.535 → 1.516 s for `balanced` and 0.669 → 0.647 s for `fast`. The current CLI decoded all pages. The first, middle and last page of each document matched the input pixels. Seven representative crops also rendered pixel-exact through MuPDF in a multi-page PDF, and Poppler rendered that PDF without diagnostics.
+
 ---
 
 ## 1. Optimization Progression (7-Page Real-World Reference Set)
