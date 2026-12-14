@@ -4,12 +4,13 @@ All notable changes to **jbig2-tools** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.1.2] - 2026-12-14
 
 ### Added
 - Added `Jbig2Profile` to the Windows WIC frame options. The first committed frame selects the document profile.
 - Direct CLI conversion from black-and-white 1-bit PNG with an optional output path.
 - `jbig2_encode_1bpp_ex` as the explicit flags-based single-page entry point. The v3.1.x export remains available.
+- Added the optional extended-corpus regression runner and a registered Windows WIC application test.
 
 ### Changed
 - `jbig2-cli info` reads page metadata. Use `--verify` to decode every page.

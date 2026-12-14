@@ -370,7 +370,7 @@ bool WriteThumbnailPng(const std::string& path, const jbig2::Bitmap1bpp& bmp, ui
     return WritePngRaw(path, dw, dh, 8, gray.data(), dw, dw);
 }
 
-constexpr const char* kVersion = "3.1.1";
+constexpr const char* kVersion = "3.1.2";
 
 void PrintUsage() {
     std::cerr
