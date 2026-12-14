@@ -13,7 +13,7 @@ A fast, zero-dependency, cross-platform **JBIG2 (ITU-T T.88)** toolkit for **Win
 - **Optional LossySafe Symbol Mode (`flags=6`):** Opt-in `SBREFINE=0` symbol coding with a 4-stage Xerox-substitution guard (small-glyph exact match, hole topology check, 2x2 XOR block & 3x3 cluster filter) — up to **-51% vs. Generic** on 300-DPI scans with **0** structural 2x2 error blocks.
 - **Lossless Halftone Region Mode (`flags=8`):** ITU-T T.88 Segments 16 & 23 (4x4 pattern dictionary + Popcount-sorted Gray-code bitplanes) with L1-bitset extraction and automatic Generic fallback (> 64 patterns) — up to **-82.0% vs. Generic** on periodic 4x4 cell halftones with **0-bit diff**.
 - **Zero-Copy C API & PDF Stream Export:** Exported `jbig2_encode_1bpp`, `jbig2_encode_multipage_1bpp`, and `jbig2_encode_pdf_1bpp` (ISO 32000-1 §7.4.7 `/JBIG2Globals` + per-page streams without file header/EOF) for direct in-memory encoding from Python (`ctypes`) or C/C++.
-- **Zero-Dependency CLI (`jbig2-cli`):** Cross-platform command-line tool (`info`, `decode` to PBM/PNG, `thumb`, `encode` to multi-page `.jb2` or `/JBIG2Globals` `.pdf`).
+- **Standalone CLI (`jbig2-cli`):** Convert 1-bit PNG or P4 PBM to `.jb2` or PDF, inspect JBIG2 files, or export full-size pages and thumbnails.
 - **Linux Shared Library & Thumbnails:** Native `libjbig2.so` (`ctypes`/C API) plus Freedesktop `.thumbnailer` & MIME integration for Nautilus, Thunar, Nemo, and Caja.
 - **Single-File Windows DLL:** Statically linked CRT (`/MT`) — no VC++ Redistributable required.
 
@@ -29,6 +29,18 @@ All entry points (`jbig2-cli`, Windows WIC encoder, and C API `flags=0`) default
 | **`halftone`** | `JBIG2_PROFILE_HALFTONE` | `8` | Lossless 4x4 Halftone + automatic Generic fallback (>64 patterns) |
 
 Optional bit flag `JBIG2_FLAG_AT_TUNING` (`1`) can be ORed with any profile. All three C API encoders (`jbig2_encode_1bpp`, `jbig2_encode_multipage_1bpp`, `jbig2_encode_pdf_1bpp`) accept `int flags`.
+
+## CLI Quick Start
+
+```text
+jbig2-cli input.png
+jbig2-cli input.png output.pdf
+jbig2-cli page1.png page2.png -o document.jb2
+```
+
+A single input without an output path creates `input.jb2` beside the source. Use `-o` to choose another path if that name is taken. On Windows, run `jbig2-cli.exe`. The CLI accepts black-and-white 1-bit PNG and binary P4 PBM. The existing pipe form is `jbig2-cli encode - -o output.jb2`. The resolution defaults to 300 DPI and can be set with `--dpi`.
+
+For existing JBIG2 files, `info` shows page information, `decode` exports a full-resolution page as PNG or PBM, and `thumb` creates a preview of the first page.
 
 ## Benchmarks
 
@@ -86,3 +98,4 @@ JBIG2_BUILD_DIR=build python3 tests/ci_selftest.py
 ## License
 - Codec & MQ Encoder: **BSD-3-Clause License**
 - Vendored PDFium JBIG2/Fax decoder: **BSD-3-Clause** (see `third_party/pdfium/LICENSE`)
+- Vendored PNG reader: **stb_image** (MIT or public domain, see `third_party/stb/stb_image.h`)

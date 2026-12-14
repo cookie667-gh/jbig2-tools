@@ -8,9 +8,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -18,6 +23,12 @@
 #  include <fcntl.h>
 #  include <io.h>
 #endif
+
+// PNG-only build of the stb_image decoder also used by smart-dither.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include "stb_image.h"
 
 namespace {
 
@@ -147,9 +158,8 @@ bool WritePngRaw(const std::string& path, uint32_t w, uint32_t h, uint8_t bit_de
 }
 
 // --- P4 PBM Reader / Writer (PBM: 1=black,0=white <-> Bitmap1bpp: 1=white,0=black) ---
-bool ReadPbmP4(const std::string& path, jbig2::Bitmap1bpp& out, double dpi) {
-    std::vector<uint8_t> buf;
-    if (!ReadFile(path, buf) || buf.size() < 4) return false;
+bool ReadPbmP4(std::span<const uint8_t> buf, jbig2::Bitmap1bpp& out, double dpi) {
+    if (buf.size() < 4) return false;
     size_t i = 0;
     auto next_tok = [&](std::string& tok) -> bool {
         tok.clear();
@@ -188,6 +198,56 @@ bool ReadPbmP4(const std::string& path, jbig2::Bitmap1bpp& out, double dpi) {
     out.pixels.resize(need);
     for (size_t k = 0; k < need; ++k) out.pixels[k] = static_cast<uint8_t>(~buf[i + k]);
     return true;
+}
+
+const char* ReadPng1bpp(std::span<const uint8_t> data, jbig2::Bitmap1bpp& bmp, double dpi) {
+    // IHDR starts immediately after the signature. Its ninth byte is the bit depth.
+    if (data.size() < 33 || std::memcmp(data.data() + 12, "IHDR", 4) != 0 || data[24] != 1)
+        return "Expected a 1-bit PNG";
+    if (data.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return "PNG file is too large";
+
+    const int size = static_cast<int>(data.size());
+    int width = 0, height = 0;
+    if (!stbi_info_from_memory(data.data(), size, &width, &height, nullptr))
+        return "Invalid PNG header";
+    if (width <= 0 || height <= 0 || width > 65536 || height > 65536 ||
+        static_cast<uint64_t>(width) * height > 256ull * 1024 * 1024)
+        return "PNG dimensions exceed the JBIG2 limits";
+
+    // Decode the palette and transparency before packing. Transparent pixels are white.
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> rgba(
+        stbi_load_from_memory(data.data(), size, &width, &height, nullptr, STBI_rgb_alpha),
+        stbi_image_free);
+    if (!rgba) return "Cannot decode PNG";
+
+    bmp.width = static_cast<uint32_t>(width);
+    bmp.height = static_cast<uint32_t>(height);
+    bmp.stride = (bmp.width + 7u) / 8u;
+    bmp.dpi_x = bmp.dpi_y = dpi;
+    bmp.pixels.assign(static_cast<size_t>(bmp.stride) * bmp.height, 0xFF);
+    const auto* pixel = rgba.get();
+    for (uint32_t y = 0; y < bmp.height; ++y) {
+        auto* row = bmp.pixels.data() + static_cast<size_t>(y) * bmp.stride;
+        for (uint32_t x = 0; x < bmp.width; ++x, pixel += 4) {
+            if (pixel[3] == 0 || (pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255))
+                continue;
+            if (pixel[3] != 255 || pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
+                return "1-bit PNG must contain black and white pixels";
+            row[x / 8] &= static_cast<uint8_t>(~(0x80u >> (x % 8)));
+        }
+    }
+    return nullptr;
+}
+
+const char* ReadEncodeInput(const std::string& path, jbig2::Bitmap1bpp& bmp, double dpi) {
+    std::vector<uint8_t> data;
+    if (!ReadFile(path, data)) return "Cannot read input";
+    constexpr std::array<uint8_t, 8> png_signature = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+    if (data.size() >= png_signature.size() &&
+        std::equal(png_signature.begin(), png_signature.end(), data.begin()))
+        return ReadPng1bpp(data, bmp, dpi);
+    return ReadPbmP4(data, bmp, dpi) ? nullptr : "Expected a 1-bit PNG or P4 PBM";
 }
 
 bool WritePbmP4(const std::string& path, const jbig2::Bitmap1bpp& bmp) {
@@ -255,7 +315,7 @@ bool WritePdfDocument(const std::string& path, const std::vector<jbig2::Bitmap1b
 
         std::ostringstream im;
         im << "<< /Type /XObject /Subtype /Image /Width " << pg.width << " /Height " << pg.height
-           << " /ColorSpace /DeviceGray /BitsPerComponent 1 /Decode [1 0] /Filter /JBIG2Decode ";
+           << " /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode ";
         if (has_globals) im << "/DecodeParms << /JBIG2Globals " << globals_id << " 0 R >> ";
         im << "/Length " << enc.pages[i].size() << " >>\nstream\n";
         std::string ims = im.str();
@@ -315,20 +375,131 @@ constexpr const char* kVersion = "3.1.1";
 void PrintUsage() {
     std::cerr
         << "jbig2-cli (jbig2-tools v" << kVersion << ")\n"
-        << "Usage:\n"
-        << "  jbig2-cli --version\n"
-        << "  jbig2-cli info <in.jb2|->\n"
-        << "  jbig2-cli decode <in.jb2|-> <out.pbm|out.png> [--page N]\n"
-        << "  jbig2-cli thumb <in.jb2|-> <out.png> <max_size>\n"
-        << "  jbig2-cli encode [--profile balanced|fast|lossy-safe|halftone] [--at] [--dpi N] <in1.pbm|->... -o <out.jb2|out.pdf>\n"
-        << "Profiles (default: balanced, single-page, multi-page & PDF):\n"
-        << "  balanced    Lossless Symbol with automatic Generic fallback (default)\n"
-        << "  fast        Lossless Generic only (maximum speed)\n"
-        << "  lossy-safe  Xerox-safe lossy Symbol coding (SBREFINE=0)\n"
-        << "  halftone    Lossless 4x4 Halftone with automatic Generic fallback\n"
+        << "Convert 1-bit images:\n"
+        << "  jbig2-cli input.png                  Creates input.jb2 beside the input\n"
+        << "  jbig2-cli input.png output.pdf\n"
+        << "  jbig2-cli page1.png page2.png -o document.jb2\n"
+        << "  jbig2-cli encode - -o document.jb2   Read P4 PBM from stdin\n"
         << "Options:\n"
-        << "  --at        Adaptive Template tuning (best for ordered dither/rasters)\n"
-        << "  --dpi N     Set output resolution in DPI\n";
+        << "  -o, --output PATH  Set the .jb2 or .pdf output path\n"
+        << "  --profile NAME     balanced (default), fast, lossy-safe, halftone\n"
+        << "  --fast, --lossy-safe  Select a profile directly\n"
+        << "  --dpi N            Set resolution (default: 300)\n"
+        << "  --at               Tune the adaptive template for ordered dither\n"
+        << "  -h, --help         Show this help\n"
+        << "  --version          Show the version\n"
+        << "Existing JBIG2 files:\n"
+        << "  jbig2-cli info <in.jb2|->                              Show page information\n"
+        << "  jbig2-cli decode <in.jb2|-> <out.png|out.pbm> [--page N] Export a full-size page\n"
+        << "  jbig2-cli thumb <in.jb2|-> <out.png> <max_size>         Make a first-page thumbnail\n";
+}
+
+bool SetProfile(const std::string& profile, jbig2::LosslessEncodeOptions& opts) {
+    const bool balanced = profile == "balanced" || profile == "default";
+    const bool fast = profile == "fast" || profile == "generic";
+    const bool lossy = profile == "lossy-safe" || profile == "archive";
+    const bool halftone = profile == "halftone";
+    if (!balanced && !fast && !lossy && !halftone) return false;
+    opts.symbol_coding = balanced || lossy;
+    opts.lossy_symbol = lossy;
+    opts.halftone_coding = halftone;
+    return true;
+}
+
+bool IsOutputPath(const std::string& path) {
+    return EndsWithCI(path, ".jb2") || EndsWithCI(path, ".jbig2") || EndsWithCI(path, ".pdf");
+}
+
+int Encode(int argc, char** argv, bool explicit_command) {
+    jbig2::LosslessEncodeOptions opts;
+    double dpi = 300.0;
+    std::string out_path;
+    std::vector<std::string> inputs;
+    for (int i = explicit_command ? 2 : 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--") {
+            inputs.insert(inputs.end(), argv + i + 1, argv + argc);
+            break;
+        }
+        if (arg == "--profile" || arg == "--dpi" || arg == "-o" || arg == "--output") {
+            if (i + 1 == argc) { std::cerr << "Missing value for " << arg << "\n"; return 1; }
+            const std::string value = argv[++i];
+            if (arg == "--profile") {
+                if (!SetProfile(value, opts)) { std::cerr << "Unknown profile: " << value << "\n"; return 1; }
+            } else if (arg == "--dpi") {
+                size_t used = 0;
+                try { dpi = std::stod(value, &used); } catch (const std::exception&) { dpi = 0; }
+                constexpr double max_dpi = std::numeric_limits<uint32_t>::max() * 0.0254;
+                if (used != value.size() || !std::isfinite(dpi) || dpi <= 0 || dpi > max_dpi) {
+                    std::cerr << "Invalid DPI: " << value << "\n";
+                    return 1;
+                }
+            } else {
+                if (value.empty()) { std::cerr << "Missing output path\n"; return 1; }
+                out_path = value;
+            }
+        } else if (arg == "--at") {
+            opts.adaptive_templates = true;
+        } else if (arg == "--symbol") {
+            SetProfile("balanced", opts);
+        } else if (arg == "--fast" || arg == "--generic" || arg == "--lossy-safe" || arg == "--halftone") {
+            SetProfile(arg.substr(2), opts);
+        } else if (arg.starts_with('-') && arg != "-") {
+            std::cerr << "Unknown option: " << arg << "\n";
+            return 1;
+        } else {
+            inputs.push_back(arg);
+        }
+    }
+
+    if (out_path.empty() && inputs.size() == 2 && IsOutputPath(inputs.back())) {
+        out_path = std::move(inputs.back());
+        inputs.pop_back();
+    }
+    if (inputs.empty()) { PrintUsage(); return 1; }
+    if (!explicit_command && !out_path.empty() && !IsOutputPath(out_path)) {
+        std::cerr << "Expected a .jb2, .jbig2 or .pdf output path\n";
+        return 1;
+    }
+    if (out_path.empty()) {
+        if (inputs.size() != 1 || inputs.front() == "-") {
+            std::cerr << "Specify an output with -o when using multiple inputs or stdin\n";
+            return 1;
+        }
+        if (IsOutputPath(inputs.front())) {
+            std::cerr << "Expected a 1-bit PNG or P4 PBM input: " << inputs.front() << "\n";
+            return 1;
+        }
+        out_path = std::filesystem::path(inputs.front()).replace_extension(".jb2").string();
+        std::error_code error;
+        const auto status = std::filesystem::symlink_status(out_path, error);
+        if (status.type() != std::filesystem::file_type::not_found) {
+            std::cerr << "Cannot use automatic output path: " << out_path << " (use -o to choose a path)\n";
+            return 4;
+        }
+    }
+
+    std::vector<jbig2::Bitmap1bpp> pages(inputs.size());
+    std::vector<jbig2::Bitmap1bppView> views(inputs.size());
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        auto& page = pages[i];
+        if (const char* error = ReadEncodeInput(inputs[i], page, dpi)) {
+            std::cerr << error << ": " << inputs[i] << "\n";
+            return 2;
+        }
+        views[i] = {page.pixels.data(), page.pixels.size(),
+                    page.width, page.height, page.stride, page.dpi_x, page.dpi_y};
+    }
+
+    bool written = false;
+    if (EndsWithCI(out_path, ".pdf")) {
+        written = WritePdfDocument(out_path, pages, jbig2::EncodePdfDocumentView(views, opts));
+    } else {
+        auto jb2 = jbig2::EncodeLosslessDocumentView(views, opts);
+        written = !jb2.empty() && WriteFile(out_path, jb2.data(), jb2.size());
+    }
+    if (!written) { std::cerr << "Cannot write: " << out_path << "\n"; return 4; }
+    return 0;
 }
 
 } // namespace
@@ -379,46 +550,5 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (cmd == "encode") {
-        jbig2::LosslessEncodeOptions opts;
-        double dpi = 300.0;
-        std::string out_path;
-        std::vector<std::string> inputs;
-        for (int i = 2; i < argc; ++i) {
-            const std::string a = argv[i];
-            if (a == "--profile" && i + 1 < argc) { const std::string p = argv[++i]; opts.symbol_coding = false; opts.lossy_symbol = false; opts.halftone_coding = false; if (p == "fast" || p == "generic") {} else if (p == "balanced" || p == "default") { opts.symbol_coding = true; } else if (p == "lossy-safe" || p == "archive") { opts.symbol_coding = true; opts.lossy_symbol = true; } else if (p == "halftone") { opts.halftone_coding = true; } else { std::cerr << "Unknown profile: " << p << "\n"; return 1; } }
-            else if (a == "--fast" || a == "--generic") { opts.symbol_coding = false; opts.lossy_symbol = false; opts.halftone_coding = false; }
-            else if (a == "--symbol") { opts.symbol_coding = true; opts.lossy_symbol = false; opts.halftone_coding = false; }
-            else if (a == "--lossy-safe") { opts.symbol_coding = true; opts.lossy_symbol = true; opts.halftone_coding = false; }
-            else if (a == "--halftone") { opts.symbol_coding = false; opts.lossy_symbol = false; opts.halftone_coding = true; }
-            else if (a == "--at") opts.adaptive_templates = true;
-            else if (a == "--dpi" && i + 1 < argc) dpi = std::stod(argv[++i]);
-            else if ((a == "-o" || a == "--output") && i + 1 < argc) out_path = argv[++i];
-            else inputs.push_back(a);
-        }
-        if (inputs.empty() || out_path.empty()) { PrintUsage(); return 1; }
-
-        std::vector<jbig2::Bitmap1bpp> pages(inputs.size());
-        std::vector<jbig2::Bitmap1bppView> views(inputs.size());
-        for (size_t i = 0; i < inputs.size(); ++i) {
-            if (!ReadPbmP4(inputs[i], pages[i], dpi)) {
-                std::cerr << "Cannot read P4 PBM: " << inputs[i] << "\n";
-                return 2;
-            }
-            views[i] = {pages[i].pixels.data(), pages[i].pixels.size(),
-                        pages[i].width, pages[i].height, pages[i].stride, pages[i].dpi_x, pages[i].dpi_y};
-        }
-
-        if (EndsWithCI(out_path, ".pdf")) {
-            auto pdf = jbig2::EncodePdfDocumentView(views, opts);
-            if (!WritePdfDocument(out_path, pages, pdf)) { std::cerr << "Write PDF failed\n"; return 4; }
-        } else {
-            auto jb2 = jbig2::EncodeLosslessDocumentView(views, opts);
-            if (!WriteFile(out_path, jb2.data(), jb2.size())) { std::cerr << "Write JB2 failed\n"; return 4; }
-        }
-        return 0;
-    }
-
-    PrintUsage();
-    return 1;
+    return Encode(argc, argv, cmd == "encode");
 }

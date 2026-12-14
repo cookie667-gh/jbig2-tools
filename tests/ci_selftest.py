@@ -1,4 +1,4 @@
-import ctypes, struct, subprocess, sys, tempfile
+import ctypes, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,6 +109,53 @@ def compare_check(ref_data: bytes, test_data: bytes, label: str) -> None:
         assert r.returncode == 0, f"{label}: encoder_test rc={r.returncode}\n{r.stdout}\n{r.stderr}"
         assert "0 Bit" in r.stdout, f"{label}: Bit-Abweichung!\n{r.stdout}"
 
+def test_cli_image_input() -> None:
+    from PIL import Image, ImageChops, ImageDraw
+
+    cli = DLL.parent / ("jbig2-cli.exe" if _IS_WIN else "jbig2-cli")
+    rasterizer = shutil.which("pdftoppm")
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td)
+        source = path / "scan.png"
+        image = Image.new("1", (400, 300), 255)
+        ImageDraw.Draw(image).rectangle((80, 72, 179, 179), fill=0)
+        image.save(source)
+
+        subprocess.run([cli, source], check=True)
+        output = source.with_suffix(".jb2")
+        decoded = path / "decoded.png"
+        subprocess.run([cli, "decode", output, decoded], check=True)
+        with Image.open(decoded) as actual:
+            assert actual.size == image.size
+            assert ImageChops.difference(actual.convert("L"), image.convert("L")).getbbox() is None
+
+        indexed_source = path / "indexed.png"
+        indexed = Image.new("P", (13, 9), 0)
+        indexed.putpalette([255, 255, 255, 0, 0, 0])
+        indexed.paste(1, (4, 2, 13, 7))
+        indexed.save(indexed_source, bits=1)
+        multipage = path / "multipage.jb2"
+        subprocess.run([cli, source, indexed_source, "-o", multipage], check=True)
+        subprocess.run([cli, "decode", multipage, decoded, "--page", "1"], check=True)
+        with Image.open(decoded) as actual:
+            assert actual.size == indexed.size
+            assert ImageChops.difference(actual.convert("L"), indexed.convert("L")).getbbox() is None
+
+        pdf = path / "scan.pdf"
+        subprocess.run([cli, source, pdf, "--fast"], check=True)
+        if rasterizer:
+            subprocess.run([rasterizer, "-r", "300", "-gray", "-singlefile", pdf, path / "pdf"],
+                           check=True, capture_output=True)
+            with Image.open(path / "pdf.pgm") as rendered:
+                assert rendered.getpixel((20, 20)) == 255, "PDF background must be white"
+                assert rendered.getpixel((120, 120)) == 0, "PDF foreground must be black"
+
+        from_pipe = path / "pipe.jb2"
+        pbm = b"P4\n400 300\n" + bytes(byte ^ 0xFF for byte in image.tobytes())
+        subprocess.run([cli, "encode", "-", "-o", from_pipe], input=pbm, check=True)
+        assert from_pipe.read_bytes() == output.read_bytes()
+    print("[OK] CLI 1-bit PNG input, implicit output, PDF export and PBM pipe")
+
 def main() -> int:
     raw0, pg0 = make_test_page(400, 300, 0)
     gen1 = encode([pg0], 16)
@@ -184,6 +231,7 @@ def main() -> int:
     lib.jbig2_free_pdf_output(ctypes.byref(po6))
     assert p6_tot < len(gbytes) + sum(len(x) for x in pbytes), 'PDF LossySafe nicht kleiner als Lossless'
     print(f'[OK] PDF-Export (3 Seiten): Globals={len(gbytes)} B | LL={len(gbytes)+sum(len(x) for x in pbytes)} B (0 Bit) | LS={p6_tot} B')
+    test_cli_image_input()
     return 0
 
 if __name__ == "__main__":

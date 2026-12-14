@@ -86,6 +86,7 @@ add_executable(encoder_test tests/encoder_test.cpp)
 target_link_libraries(encoder_test PRIVATE jbig2_core)
 
 add_executable(jbig2-cli src/jbig2_cli.cpp)
+target_include_directories(jbig2-cli SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
 target_link_libraries(jbig2-cli PRIVATE jbig2_core)
 if(WIN32)
     target_sources(jbig2-cli PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/jbig2_cli_version.rc")
