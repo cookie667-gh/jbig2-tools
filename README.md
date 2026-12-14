@@ -19,7 +19,7 @@ A fast, zero-dependency, cross-platform **JBIG2 (ITU-T T.88)** toolkit for **Win
 
 ## Encoding Profiles & C API
 
-The CLI and C API offer the following profiles. The Windows WIC encoder uses the **`balanced`** profile and exposes no profile setting.
+The CLI, C API and Windows WIC encoder offer the same profiles. A WIC application selects a profile using the [`Jbig2Profile` encoder option](docs/WIC.md). The default is **`balanced`**.
 
 | Profile (`--profile`) | C API Macro | `flags` | Description |
 |---|---|---:|---|
@@ -99,6 +99,7 @@ JBIG2_BUILD_DIR=build python3 tests/ci_selftest.py
 ## Documentation
 
 - [C API](docs/C_API.md) — bitmap layout, ownership, return codes, ABI migration
+- [Windows WIC](docs/WIC.md) — selecting a document profile through `IPropertyBag2`
 - [Architecture & Encoding Pipeline](docs/ARCHITECTURE.md) — MQ coder, Run-Length 4-CCL, GRRD T1 refinement, std::jthread overlap
 - [Benchmarks](docs/BENCHMARKS.md) — Progression (v2.1 to v3.1.1), Corpus100 & Leptonica benchmarks (-48.3% lossless / -50.5% lossy-safe vs. PNG)
 - [Changelog](CHANGELOG.md) — Release history

@@ -260,7 +260,7 @@ def main() -> int:
     test_cli_rejected_inputs()
     if _IS_WIN:
         subprocess.run([DLL.parent / "wic_roundtrip_test.exe", "--frame-commit", DLL.resolve()], check=True)
-        print("[OK] WIC frame commit rejects empty and partial frames and round-trips the completed frame")
+        print("[OK] WIC frame roundtrip, profile validation, commit conflict and encoder reuse")
     return 0
 
 def test_halftone() -> None:

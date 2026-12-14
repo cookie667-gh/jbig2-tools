@@ -56,7 +56,7 @@ Symbol coding is only selected for page `i` if `sym_page_cost + gen_size / 100 <
 
 ## 5. Encoding Profiles & C API
 
-The CLI and C API expose the same profiles. The WIC encoder accepts frames through `IWICBitmapFrameEncode` and applies `balanced` at document commit, when it can build a shared dictionary across the selected pages. The WIC implementation supplies no encoder property bag.
+The CLI, C API and WIC expose the same profiles. The first successfully committed WIC frame chooses the profile for the whole document. At document commit the encoder can build a shared dictionary across all submitted pages. See [Windows WIC](WIC.md) for the frame property and conflict behavior.
 
 | Profile | `flags` | Behavior |
 |---|---:|---|

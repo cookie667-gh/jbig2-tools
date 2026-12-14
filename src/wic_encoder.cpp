@@ -1,10 +1,13 @@
 #include "jbig2_core.h"
+#include "jbig2_encode_profiles.h"
 #include "wic_guids.h"
 #include <wincodec.h>
+#include <oleauto.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
 #include <atomic>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -20,15 +23,104 @@ extern std::atomic<long> g_comObjects;
 
 namespace {
 
+constexpr wchar_t kProfileName[] = L"Jbig2Profile";
+constexpr ULONG kInheritProfile = UINT32_MAX;
+
+bool IsProfileProperty(const PROPBAG2& property) {
+    return property.pstrName ? std::wcscmp(property.pstrName, kProfileName) == 0 : property.dwHint == 1;
+}
+
+HRESULT GetProfile(const VARIANT& value, ULONG& profile) {
+    if (value.vt != VT_UI4) return WINCODEC_ERR_PROPERTYUNEXPECTEDTYPE;
+    switch (value.ulVal) {
+        case kInheritProfile:
+        case JBIG2_PROFILE_BALANCED:
+        case JBIG2_PROFILE_FAST:
+        case JBIG2_PROFILE_LOSSY_SAFE:
+        case JBIG2_PROFILE_HALFTONE:
+            profile = value.ulVal;
+            return S_OK;
+        default:
+            return WINCODEC_ERR_VALUEOUTOFRANGE;
+    }
+}
+
+class Jbig2EncoderOptions final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IPropertyBag2> {
+    std::atomic<ULONG> profile_{kInheritProfile};
+
+public:
+    Jbig2EncoderOptions() { g_comObjects.fetch_add(1, std::memory_order_relaxed); }
+    ~Jbig2EncoderOptions() override { g_comObjects.fetch_sub(1, std::memory_order_acq_rel); }
+
+    IFACEMETHODIMP Read(ULONG count, PROPBAG2* properties, IErrorLog*, VARIANT* values, HRESULT* errors) override {
+        if (count && (!properties || !values || !errors)) return E_INVALIDARG;
+        const ULONG profile = profile_.load(std::memory_order_relaxed);
+        HRESULT result = S_OK;
+        for (ULONG i = 0; i < count; ++i) {
+            VariantInit(&values[i]);
+            if (IsProfileProperty(properties[i])) {
+                values[i].vt = VT_UI4;
+                values[i].ulVal = profile;
+                errors[i] = S_OK;
+            } else {
+                errors[i] = WINCODEC_ERR_PROPERTYNOTFOUND;
+                result = E_FAIL;
+            }
+        }
+        return result;
+    }
+
+    IFACEMETHODIMP Write(ULONG count, PROPBAG2* properties, VARIANT* values) override {
+        if (count == 0) return S_OK;
+        if (!properties || !values) return E_INVALIDARG;
+        ULONG profile = kInheritProfile;
+        for (ULONG i = 0; i < count; ++i) {
+            if (!IsProfileProperty(properties[i])) return WINCODEC_ERR_PROPERTYNOTFOUND;
+            const HRESULT hr = GetProfile(values[i], profile);
+            if (FAILED(hr)) return hr;
+        }
+        profile_.store(profile, std::memory_order_relaxed);
+        return S_OK;
+    }
+
+    IFACEMETHODIMP CountProperties(ULONG* count) override {
+        if (!count) return E_INVALIDARG;
+        *count = 1;
+        return S_OK;
+    }
+
+    IFACEMETHODIMP GetPropertyInfo(ULONG first, ULONG count, PROPBAG2* properties, ULONG* fetched) override {
+        if (!fetched || (count && !properties)) return E_INVALIDARG;
+        *fetched = 0;
+        if (first != 0 || count == 0) return S_OK;
+        auto* name = static_cast<LPOLESTR>(CoTaskMemAlloc(sizeof(kProfileName)));
+        if (!name) return E_OUTOFMEMORY;
+        std::memcpy(name, kProfileName, sizeof(kProfileName));
+        properties[0] = {};
+        properties[0].dwType = PROPBAG2_TYPE_DATA;
+        properties[0].vt = VT_UI4;
+        properties[0].dwHint = 1;
+        properties[0].pstrName = name;
+        *fetched = 1;
+        return S_OK;
+    }
+
+    IFACEMETHODIMP LoadObject(LPCOLESTR, DWORD, IUnknown*, IErrorLog*) override { return E_NOTIMPL; }
+};
+
 struct SharedEncoderState {
     std::mutex mtx;
     std::vector<jbig2::Bitmap1bpp> pages;
+    ULONG profile = JBIG2_PROFILE_DEFAULT;
+    uint64_t generation = 0;
     bool committed = false;
 };
 
 class Jbig2FrameEncode final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IWICBitmapFrameEncode> {
     std::shared_ptr<SharedEncoderState> state_;
+    uint64_t generation_;
     jbig2::Bitmap1bpp bmp_;
+    ULONG profile_ = kInheritProfile;
     UINT cur_line_ = 0;
     bool initialized_ = false;
     bool size_set_ = false;
@@ -36,14 +128,29 @@ class Jbig2FrameEncode final : public RuntimeClass<RuntimeClassFlags<ClassicCom>
     bool committed_ = false;
 
 public:
-    explicit Jbig2FrameEncode(std::shared_ptr<SharedEncoderState> st) : state_(std::move(st)) {
+    Jbig2FrameEncode(std::shared_ptr<SharedEncoderState> st, uint64_t generation)
+        : state_(std::move(st)), generation_(generation) {
         g_comObjects.fetch_add(1, std::memory_order_relaxed);
     }
     ~Jbig2FrameEncode() override {
         g_comObjects.fetch_sub(1, std::memory_order_acq_rel);
     }
 
-    IFACEMETHODIMP Initialize(IPropertyBag2*) override {
+    IFACEMETHODIMP Initialize(IPropertyBag2* options) override {
+        if (initialized_) return WINCODEC_ERR_WRONGSTATE;
+        if (options) {
+            PROPBAG2 property{};
+            property.pstrName = const_cast<LPOLESTR>(kProfileName);
+            property.vt = VT_UI4;
+            VARIANT value{};
+            HRESULT error = S_OK;
+            const HRESULT read = options->Read(1, &property, nullptr, &value, &error);
+            HRESULT hr = FAILED(error) ? error : read;
+            if (SUCCEEDED(hr)) hr = GetProfile(value, profile_);
+            VariantClear(&value);
+            if (FAILED(hr) && hr != WINCODEC_ERR_PROPERTYNOTFOUND && hr != DISP_E_MEMBERNOTFOUND)
+                return hr;
+        }
         initialized_ = true;
         return S_OK;
     }
@@ -143,8 +250,18 @@ public:
         if (!initialized_ || !size_set_ || committed_ || cur_line_ != bmp_.height)
             return WINCODEC_ERR_WRONGSTATE;
         std::scoped_lock lock(state_->mtx);
-        if (state_->committed) return WINCODEC_ERR_WRONGSTATE;
-        state_->pages.push_back(std::move(bmp_));
+        if (state_->committed || generation_ != state_->generation) return WINCODEC_ERR_WRONGSTATE;
+        const bool first = state_->pages.empty();
+        if (!first && profile_ != kInheritProfile && profile_ != state_->profile)
+            return WINCODEC_ERR_WRONGSTATE;
+        try {
+            state_->pages.push_back(std::move(bmp_));
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        } catch (...) {
+            return E_FAIL;
+        }
+        if (first && profile_ != kInheritProfile) state_->profile = profile_;
         committed_ = true;
         return S_OK;
     }
@@ -168,6 +285,8 @@ public:
         std::scoped_lock lock(state_->mtx);
         stream_ = pIStream;
         state_->pages.clear();
+        state_->profile = JBIG2_PROFILE_DEFAULT;
+        ++state_->generation;
         state_->committed = false;
         return S_OK;
     }
@@ -195,9 +314,17 @@ public:
         if (!ppIFrameEncode) return E_INVALIDARG;
         *ppIFrameEncode = nullptr;
         if (ppIEncoderOptions) *ppIEncoderOptions = nullptr;
+        std::scoped_lock lock(state_->mtx);
         if (!stream_) return WINCODEC_ERR_NOTINITIALIZED;
-        auto frame = Make<Jbig2FrameEncode>(state_);
-        return frame ? frame.CopyTo(ppIFrameEncode) : E_OUTOFMEMORY;
+        auto frame = Make<Jbig2FrameEncode>(state_, state_->generation);
+        if (!frame) return E_OUTOFMEMORY;
+        if (ppIEncoderOptions) {
+            auto options = Make<Jbig2EncoderOptions>();
+            if (!options) return E_OUTOFMEMORY;
+            *ppIEncoderOptions = options.Detach();
+        }
+        *ppIFrameEncode = frame.Detach();
+        return S_OK;
     }
 
     IFACEMETHODIMP Commit() override {
@@ -206,7 +333,8 @@ public:
 
         std::vector<uint8_t> encoded;
         try {
-            encoded = jbig2::EncodeLosslessDocument(state_->pages);
+            encoded = jbig2::EncodeLosslessDocument(state_->pages,
+                jbig2::detail::OptionsFromFlags(static_cast<int>(state_->profile)));
         } catch (const std::bad_alloc&) {
             return E_OUTOFMEMORY;
         } catch (...) {

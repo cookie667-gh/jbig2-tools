@@ -59,7 +59,7 @@ if(WIN32)
         "${CMAKE_CURRENT_BINARY_DIR}/jbig2_wic_version.rc"
     )
     target_link_libraries(jbig2_wic PRIVATE
-        jbig2_core windowscodecs.lib ole32.lib shell32.lib advapi32.lib
+        jbig2_core windowscodecs.lib ole32.lib oleaut32.lib shell32.lib advapi32.lib
     )
     target_compile_definitions(jbig2_wic PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
