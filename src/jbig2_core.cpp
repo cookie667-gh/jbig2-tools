@@ -18,10 +18,12 @@ Document& Document::operator=(Document&&) noexcept = default;
 
 std::optional<Document> Document::Open(std::vector<uint8_t> file_bytes) {
     try {
-        auto parsed = detail::ParseStandaloneFile(file_bytes);
+        auto parsed = detail::ParseStandaloneFile(file_bytes, true);
         if (!parsed) return std::nullopt;
         Document doc;
-        doc.impl_ = std::make_unique<Impl>(Impl{ std::move(file_bytes), std::move(*parsed) });
+        doc.impl_ = std::make_unique<Impl>();
+        if (parsed->zero_copy_single_page) doc.impl_->raw_bytes = std::move(file_bytes);
+        doc.impl_->parsed = std::move(*parsed);
         return doc;
     } catch (...) {
         return std::nullopt;
@@ -72,9 +74,15 @@ std::optional<Bitmap1bpp> Document::DecodePage(uint32_t page_index) const {
 }
 
 std::optional<DocumentInfo> InspectFile(std::span<const uint8_t> file_bytes) {
+    std::vector<PageInfo> pages;
+    return InspectFileWithPages(file_bytes, pages);
+}
+
+std::optional<DocumentInfo> InspectFileWithPages(std::span<const uint8_t> file_bytes, std::vector<PageInfo>& pages) {
     try {
-        auto parsed = detail::ParseStandaloneFile(file_bytes);
+        auto parsed = detail::ParseStandaloneFile(file_bytes, false);
         if (!parsed) return std::nullopt;
+        pages = std::move(parsed->pages);
         return DocumentInfo{ parsed->page_count, parsed->is_sequential };
     } catch (...) { return std::nullopt; }
 }

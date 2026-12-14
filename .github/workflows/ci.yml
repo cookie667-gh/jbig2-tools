@@ -28,6 +28,9 @@ jobs:
       - name: Run Automated Codec Self-Test
         run: python tests/ci_selftest.py
 
+      - name: Run Registered WIC Application Test
+        run: python tests/wic_application_test.py
+
       - name: Package Windows Release Zip
         shell: pwsh
         run: |
@@ -53,7 +56,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends cmake g++ ninja-build python3 python3-pil
+          apt-get install -y --no-install-recommends cmake g++ ninja-build python3 python3-pil poppler-utils
 
       - name: Configure & Build Release
         run: |
@@ -64,9 +67,10 @@ jobs:
         run: JBIG2_BUILD_DIR=build python3 tests/ci_selftest.py
 
       - name: Package Linux Tarball & Debian .deb
+        shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          [[ "$VER" =~ ^[0-9]+\.[0-9]+ ]] || VER="3.1.1"
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+ ]] || VER="3.1.2"
           mkdir -p dist linux_out
           cp build/libjbig2.so build/jbig2-cli include/jbig2_c_api.h dist/
           cp linux/jbig2.thumbnailer linux/jbig2-mime.xml linux/install-linux.sh dist/

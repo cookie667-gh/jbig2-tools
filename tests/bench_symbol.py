@@ -1,11 +1,14 @@
-import ctypes, subprocess, sys, tempfile, time
+import ctypes, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from PIL import Image
 
 EXTS = {".png", ".tif", ".tiff", ".bmp", ".jpg", ".jpeg", ".pbm", ".webp"}
-DLL = Path("build/Release/jbig2_wic.dll").resolve()
-TEST_EXE = Path("build/Release/encoder_test.exe").resolve()
-lib = ctypes.WinDLL(str(DLL))
+root = Path(__file__).resolve().parent.parent
+windows = sys.platform == "win32"
+build = Path(os.environ.get("JBIG2_BUILD_DIR", root / ("build/Release" if windows else "build"))).resolve()
+dll = build / ("jbig2_wic.dll" if windows else "libjbig2.so")
+test_exe = build / ("encoder_test.exe" if windows else "encoder_test")
+lib = ctypes.WinDLL(str(dll)) if windows else ctypes.CDLL(str(dll))
 
 class Page(ctypes.Structure):
     _fields_ = [("pixels", ctypes.c_void_p), ("width", ctypes.c_uint32),
@@ -32,7 +35,7 @@ def verify_roundtrip(data: bytes) -> str:
     with tempfile.TemporaryDirectory() as td:
         p_in, p_out = Path(td) / "in.jb2", Path(td) / "out.jb2"
         p_in.write_bytes(data)
-        r = subprocess.run([str(TEST_EXE), str(p_in), str(p_out)], capture_output=True, text=True)
+        r = subprocess.run([str(test_exe), str(p_in), str(p_out)], capture_output=True, text=True)
         return "0 Bit" if (r.returncode == 0 and "0 Bit" in r.stdout) else f"ERR({r.returncode})"
 
 folder = Path(sys.argv[1])
@@ -54,7 +57,7 @@ for p in files:
     page_structs.append(pg)
 
     gb, gt = encode_pages(ctypes.byref(pg), 1, 16)
-    sb, st = encode_pages(ctypes.byref(pg), 1, 2)
+    sb, st = encode_pages(ctypes.byref(pg), 1, 0)
     chk = verify_roundtrip(sb)
     delta = (len(sb) - len(gb)) / len(gb) * 100.0
     tot_g += len(gb); tot_s += len(sb); tot_gt += gt; tot_st += st

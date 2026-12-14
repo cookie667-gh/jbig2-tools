@@ -1,5 +1,6 @@
 #include "jbig2_c_api.h"
 #include "jbig2_core.h"
+#include "jbig2_encode_profiles.h"
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -8,19 +9,9 @@ static inline bool ValidPage(const uint8_t* px, uint32_t w, uint32_t h, uint32_t
     return px && w > 0 && h > 0 && stride >= (w + 7u) / 8u;
 }
 
-static inline jbig2::LosslessEncodeOptions OptionsFromFlags(int flags) {
-    jbig2::LosslessEncodeOptions opts;
-    opts.adaptive_templates = ((flags & JBIG2_FLAG_AT_TUNING) != 0);
-    const bool fast = ((flags & JBIG2_FLAG_FAST) != 0), sym = ((flags & JBIG2_FLAG_SYMBOL) != 0), lossy = ((flags & JBIG2_FLAG_LOSSY_SAFE) != 0), ht = ((flags & JBIG2_FLAG_HALFTONE) != 0);
-    if (fast) { opts.symbol_coding = false; opts.lossy_symbol = false; opts.halftone_coding = false; }
-    else if (sym || lossy || ht) { opts.symbol_coding = sym || lossy; opts.lossy_symbol = lossy; opts.halftone_coding = ht; }
-    else { opts.symbol_coding = true; opts.lossy_symbol = false; opts.halftone_coding = false; }
-    return opts;
-}
-
 extern "C" {
 
-JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
+JBIG2_API int JBIG2_CALL jbig2_encode_1bpp_ex(
     const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t stride,
     double dpi_x, double dpi_y, int flags, uint8_t** out_buf, size_t* out_size) {
     if (!ValidPage(pixels, width, height, stride) || !out_buf || !out_size) return -1;
@@ -29,7 +20,7 @@ JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
         jbig2::Bitmap1bppView v{
             pixels, static_cast<size_t>(stride) * height, width, height, stride, dpi_x, dpi_y
         };
-        auto opts = OptionsFromFlags(flags);
+        auto opts = jbig2::detail::OptionsFromFlags(flags);
         auto encoded = jbig2::EncodeLosslessDocumentView(std::span<const jbig2::Bitmap1bppView>(&v, 1), opts);
         if (encoded.empty()) return -2;
         auto* raw = static_cast<uint8_t*>(std::malloc(encoded.size()));
@@ -41,6 +32,12 @@ JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
     } catch (...) {
         return -4;
     }
+}
+
+JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
+    const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t stride,
+    double dpi_x, double dpi_y, int flags, uint8_t** out_buf, size_t* out_size) {
+    return jbig2_encode_1bpp_ex(pixels, width, height, stride, dpi_x, dpi_y, flags, out_buf, out_size);
 }
 
 JBIG2_API void JBIG2_CALL jbig2_free_buffer(uint8_t* buf) {
@@ -62,7 +59,7 @@ JBIG2_API int JBIG2_CALL jbig2_encode_multipage_1bpp(
                 pages[i].width, pages[i].height, pages[i].stride, pages[i].dpi_x, pages[i].dpi_y
             });
         }
-        auto opts = OptionsFromFlags(flags);
+        auto opts = jbig2::detail::OptionsFromFlags(flags);
         auto encoded = jbig2::EncodeLosslessDocumentView(views, opts);
         if (encoded.empty()) return -2;
         auto* raw = static_cast<uint8_t*>(std::malloc(encoded.size()));
@@ -101,7 +98,7 @@ JBIG2_API int JBIG2_CALL jbig2_encode_pdf_1bpp(
                 pages[i].width, pages[i].height, pages[i].stride, pages[i].dpi_x, pages[i].dpi_y
             });
         }
-        auto opts = OptionsFromFlags(flags);
+        auto opts = jbig2::detail::OptionsFromFlags(flags);
         auto pdf = jbig2::EncodePdfDocumentView(views, opts);
         if (pdf.pages.size() != page_count) return -2;
         out_pdf->page_count = page_count;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
-project(jbig2_tools VERSION 3.1.1 LANGUAGES CXX)
+project(jbig2_tools VERSION 3.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,7 +59,7 @@ if(WIN32)
         "${CMAKE_CURRENT_BINARY_DIR}/jbig2_wic_version.rc"
     )
     target_link_libraries(jbig2_wic PRIVATE
-        jbig2_core windowscodecs.lib ole32.lib shell32.lib advapi32.lib
+        jbig2_core windowscodecs.lib ole32.lib oleaut32.lib shell32.lib advapi32.lib
     )
     target_compile_definitions(jbig2_wic PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
@@ -83,9 +83,11 @@ add_executable(core_test tests/core_test.cpp)
 target_link_libraries(core_test PRIVATE jbig2_core)
 
 add_executable(encoder_test tests/encoder_test.cpp)
+target_include_directories(encoder_test PRIVATE src)
 target_link_libraries(encoder_test PRIVATE jbig2_core)
 
 add_executable(jbig2-cli src/jbig2_cli.cpp)
+target_include_directories(jbig2-cli SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
 target_link_libraries(jbig2-cli PRIVATE jbig2_core)
 if(WIN32)
     target_sources(jbig2-cli PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/jbig2_cli_version.rc")

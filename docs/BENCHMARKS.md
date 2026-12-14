@@ -1,6 +1,48 @@
 # Benchmarks
 
-All measurements were taken with **MSVC Release (LTCG)** builds and verified for **0-bit difference** against the original 1-bit input bitmaps (`--compare` roundtrip).
+The historical tables below were measured with MSVC Release (LTCG). The lossless profiles were checked for zero changed bits. The lossy tables report size and structural differences separately.
+
+## Running the benchmark scripts
+
+Build Release and install Python Pillow. Set `JBIG2_BUILD_DIR` if the build outputs are outside `build` on Linux or `build/Release` on Windows.
+
+```bash
+python3 tests/bench_halftone.py
+python3 tests/bench_halftone.py /path/to/Corpus100
+python3 tests/bench_symbol.py /path/to/image-folder
+python3 tests/bench_vs_orig.py /path/to/Corpus100
+```
+
+The first command generates its own periodic 4×4 image. The Corpus100 runs require a local corpus with the five directories named in the v3.1.1 table. The historical corpus and a versioned manifest of its inputs are outside this repository. Measurements from a local substitute can characterize the build, while the figures in the historical tables depend on the original files and hardware.
+
+### Extended corpus regression
+
+Use the local archive contents as an external fixture directory. The supplied set contains 77 PNGs in `Corpus100_Gray`, 23 in `Scans`, and two standalone PNGs. The SHA-256 of the reassembled ZIP is `428902fdcf0e6b46f70c59626c22b342517824ae2f8cb9b05e169a4ee4187a1b`.
+
+```bash
+python3 tests/corpus_selftest.py /path/to/unpacked/Projekte \
+  --build build --smart-dither /path/to/smart-dither \
+  --baseline-library /path/to/baseline/libjbig2.so
+```
+
+The runner reuses 1-bit PNGs directly and prepares grayscale and color inputs with `smart-dither` at 300 DPI. For an already prepared directory of 1-bit images, omit `--smart-dither`. Pin the same `smart-dither` revision and settings when comparing runs. Omit `--baseline-library` to check a single build. On Windows, pass the build directory containing `jbig2-cli.exe` and `jbig2_wic.dll` and, for comparison, the baseline DLL path.
+
+Each input is encoded through the C API and the CLI across all profiles. The runner checks byte equality between those entry points, decoded dimensions, and bit-exact roundtrips for the lossless profiles. It reports changed pixels for `lossy-safe`. The optional baseline comparison uses the same prepared pixels. Timings are sums of per-image median C API encode times and exclude preparation, CLI startup and decoding. Keep the fixture directory outside the checkout so the same private inputs can be reused across revisions.
+
+#### First extended-corpus run
+
+Linux x64 Release build at `1c95b8c` compared with `6a0c9c7`. The 102 images were prepared once using `smart-dither` v0.8.4 (`bcdae09`) and encoded three times per profile and build. Each current encoded stream matched its baseline byte for byte.
+
+| Profile | Output bytes, either build | Baseline encode | Current encode | Changed pixels in current roundtrips |
+|---|---:|---:|---:|---:|
+| `balanced` | 15,046,398 | 2.390 s | 2.439 s | 0 |
+| `fast` | 15,075,731 | 2.195 s | 2.192 s | 0 |
+| `lossy-safe` | 14,939,510 | 2.464 s | 2.427 s | 155,126 (worst file 0.471%) |
+| `halftone` | 15,075,731 | 2.193 s | 2.215 s | 0 |
+
+This preparation produced the same `halftone` output as `fast` for this input set. The synthetic 4×4 pattern in the standard self-test covers the halftone-specific path.
+
+A separate application test used seven multi-page documents (100 pages). Both `balanced` and `fast` produced byte-identical streams against the baseline. The sums of five-run document medians were 1.535 → 1.516 s for `balanced` and 0.669 → 0.647 s for `fast`. The current CLI decoded all pages. The first, middle and last page of each document matched the input pixels. Seven representative crops also rendered pixel-exact through MuPDF in a multi-page PDF, and Poppler rendered that PDF without diagnostics.
 
 ---
 
@@ -126,3 +168,21 @@ Measured with `jbig2_wic.dll` v3.1.1 (Windows x64 MSVC, `jbig2_encode_1bpp`, sin
 | `rabi.png` | 2528x3300 | 247.2 KB | 126.4 KB | 126.4 KB | -48.9% | 93.3 KB | -62.3% | 26.3 / 26.6 / 44.4 |
 | `w91frag.png` | 844x628 | 25.8 KB | 18.3 KB | 18.3 KB | -29.0% | 18.3 KB | -29.0% | 3.2 / 3.6 / 3.3 |
 | **TOTAL (6)** | — | **494.1 KB** | **244.8 KB** | **243.9 KB** | **-50.6%** | **169.0 KB** | **-65.8%** | **53.7 / 56.7 / 93.4** |
+
+
+## CLI metadata and worker scheduling review
+
+Compared with commit `6a0c9c7`, using Linux x64 and a GCC Release build. Each median uses nine timed runs after one warm-up, alternating the order of the two builds. The cloud environment exposed five logical CPUs and had a four-CPU quota. The limited-core runs pinned the process to one or two CPUs and also supplied the same hardware concurrency count to the encoder. Encoder outputs matched byte for byte for every measured workload.
+
+| Workload | Before | After |
+|---|---:|---:|
+| `info`, 12 synthetic text pages at 2480×3508 | 277.9 ms | 2.5 ms |
+| `info`, 12 noise pages at 2480×3508 | 1541.9 ms | 7.4 ms |
+| Encode 24 blank 31×23 pages, five visible CPUs | 0.396 ms | 0.215 ms |
+| Encode 12 text pages at 1600×2200, two CPUs | 104.0 ms | 103.4 ms |
+| Encode 12 noise pages at 1600×2200, five visible CPUs | 296.2 ms | 311.1 ms |
+| Four concurrent encodes of six 900×1200 text pages, five visible CPUs | 24.5 ms | 21.0 ms |
+
+The 12-page text and concurrent-call results varied between runs. On a repeat with five visible CPUs the concurrent workload ranged from 20.7–24.5 ms before and 21.0–23.0 ms after. For the noise workload, the second run's slower median coincided with a lower maximum (325 vs. 372 ms). The small-document serial path showed the most repeatable latency improvement. A trial cutoff of 65,536 total pixels serialized two noisy 256×128 pages (0.60 → 0.94 ms), and adaptive tuning magnified that regression (1.08 → 1.89 ms). The adopted cutoff only covers up to 32 pages at 1,024 pixels each or less, at most 32,768 pixels in total, with adaptive tuning off. `info --verify` decodes every page and retains the cost of checking the pixel data.
+
+The clustering search already filters candidates by dimensions and the difference in black-pixel counts. An exact-match map would need to preserve the existing order of exact and shifted matches, since it can affect which prototype wins and the resulting dictionary. This review keeps that ordering.

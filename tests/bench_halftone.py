@@ -1,8 +1,14 @@
-import ctypes, subprocess, tempfile, time
+import argparse
+import ctypes, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from PIL import Image
 
-lib = ctypes.WinDLL(str(Path("build/Release/jbig2_wic.dll").resolve()))
+root = Path(__file__).resolve().parent.parent
+windows = sys.platform == "win32"
+build = Path(os.environ.get("JBIG2_BUILD_DIR", root / ("build/Release" if windows else "build"))).resolve()
+dll = build / ("jbig2_wic.dll" if windows else "libjbig2.so")
+test_exe = build / ("encoder_test.exe" if windows else "encoder_test")
+lib = ctypes.WinDLL(str(dll)) if windows else ctypes.CDLL(str(dll))
 
 class Page(ctypes.Structure):
     _fields_ = [("p", ctypes.c_void_p), ("w", ctypes.c_uint32), ("h", ctypes.c_uint32),
@@ -35,7 +41,13 @@ def make_cell_halftone(w: int = 512, h: int = 512) -> Image.Image:
                     px[gx + dx, gy + dy] = 0 if bayer[dy * 4 + dx] < lvl else 1
     return im
 
-files = sorted(Path(r"D:\Marius\Projekte\Corpus100").rglob("*bayer4*.png"))
+parser = argparse.ArgumentParser(description="Benchmark synthetic and optional Corpus100 halftones")
+parser.add_argument("corpus", nargs="?", type=Path)
+args = parser.parse_args()
+if args.corpus is not None and not args.corpus.is_dir():
+    parser.error(f"Corpus directory does not exist: {args.corpus}")
+files = sorted(args.corpus.rglob("*bayer4*.png")) if args.corpus is not None else []
+
 items = [(f.name, Image.open(f).convert("1", dither=Image.Dither.NONE)) for f in files]
 items.append(("synth_cell_4x4.png", make_cell_halftone()))
 
@@ -47,11 +59,11 @@ with tempfile.TemporaryDirectory() as td:
         raw = im.tobytes()
         buf = ctypes.create_string_buffer(raw, len(raw))
         pg = Page(ctypes.cast(buf, ctypes.c_void_p), im.width, im.height, (im.width + 7) // 8, 300.0, 300.0)
-        gb, _ = enc(pg, 0)
+        gb, _ = enc(pg, 16)
         hb, dt = enc(pg, 8)
         pg_f.write_bytes(gb)
         ph_f.write_bytes(hb)
-        r = subprocess.run(["build/Release/encoder_test.exe", "--compare", str(pg_f), str(ph_f)],
+        r = subprocess.run([str(test_exe), "--compare", str(pg_f), str(ph_f)],
                            capture_output=True, text=True)
         ok = "0 Bit OK" if (r.returncode == 0 and "0 Bit" in r.stdout) else f"FAIL rc={r.returncode}"
         print(f"{name:22s} | {len(gb):8d}B | {len(hb):8d}B | {(len(hb)-len(gb))/len(gb)*100:+6.1f}% | {dt:5.1f}ms | {ok}")

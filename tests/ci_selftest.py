@@ -1,8 +1,7 @@
-import ctypes, struct, subprocess, sys, tempfile
+import ctypes, os, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-import os, sys
 _IS_WIN = (sys.platform == "win32")
 _BDIR = Path(os.environ.get("JBIG2_BUILD_DIR", str(ROOT / "build" / "Release" if _IS_WIN else ROOT / "build")))
 DLL = _BDIR / ("jbig2_wic.dll" if _IS_WIN else "libjbig2.so")
@@ -83,6 +82,24 @@ def encode(pages: list[Page], flags: int) -> bytes:
     lib.jbig2_free_buffer(ptr)
     return data
 
+def test_single_page_api(page: Page) -> None:
+    for symbol in ("jbig2_encode_1bpp", "jbig2_encode_1bpp_ex"):
+        fn = getattr(lib, symbol)
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                       ctypes.c_double, ctypes.c_double, ctypes.c_int,
+                       ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)), ctypes.POINTER(ctypes.c_size_t)]
+        ptr, size = ctypes.POINTER(ctypes.c_uint8)(), ctypes.c_size_t()
+        assert fn(page.pixels, page.width, page.height, page.stride - 1, page.dpi_x, page.dpi_y,
+                  0, ctypes.byref(ptr), ctypes.byref(size)) == -1, symbol
+        for flags in (0, 16):
+            ptr, size = ctypes.POINTER(ctypes.c_uint8)(), ctypes.c_size_t()
+            assert fn(page.pixels, page.width, page.height, page.stride, page.dpi_x, page.dpi_y,
+                      flags, ctypes.byref(ptr), ctypes.byref(size)) == 0, symbol
+            try:
+                assert ctypes.string_at(ptr, size.value) == encode([page], flags), symbol
+            finally:
+                lib.jbig2_free_buffer(ptr)
+
 def parse_segments(data: bytes) -> list[tuple[int, int, int]]:
     pos = 13
     segs = []
@@ -109,8 +126,62 @@ def compare_check(ref_data: bytes, test_data: bytes, label: str) -> None:
         assert r.returncode == 0, f"{label}: encoder_test rc={r.returncode}\n{r.stdout}\n{r.stderr}"
         assert "0 Bit" in r.stdout, f"{label}: Bit-Abweichung!\n{r.stdout}"
 
+def test_cli_image_input() -> None:
+    from PIL import Image, ImageChops, ImageDraw
+
+    cli = DLL.parent / ("jbig2-cli.exe" if _IS_WIN else "jbig2-cli")
+    rasterizer = shutil.which("pdftoppm")
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td)
+        source = path / "scan.png"
+        image = Image.new("1", (400, 300), 255)
+        ImageDraw.Draw(image).rectangle((80, 72, 179, 179), fill=0)
+        image.save(source)
+
+        subprocess.run([cli, source], check=True)
+        output = source.with_suffix(".jb2")
+        decoded = path / "decoded.png"
+        subprocess.run([cli, "decode", output, decoded], check=True)
+        with Image.open(decoded) as actual:
+            assert actual.size == image.size
+            assert ImageChops.difference(actual.convert("L"), image.convert("L")).getbbox() is None
+
+        indexed_source = path / "indexed.png"
+        indexed = Image.new("P", (13, 9), 0)
+        indexed.putpalette([255, 255, 255, 0, 0, 0])
+        indexed.paste(1, (4, 2, 13, 7))
+        indexed.save(indexed_source, bits=1)
+        multipage = path / "multipage.jb2"
+        subprocess.run([cli, source, indexed_source, "-o", multipage], check=True)
+        for options in ([], ["--verify"]):
+            info = subprocess.run([cli, "info", multipage, *options], check=True, capture_output=True, text=True)
+            assert "Pages: 2" in info.stdout and "Page 1: 13x9" in info.stdout
+        subprocess.run([cli, "decode", multipage, decoded, "--page", "1"], check=True)
+        with Image.open(decoded) as actual:
+            assert actual.size == indexed.size
+            assert ImageChops.difference(actual.convert("L"), indexed.convert("L")).getbbox() is None
+
+        pdf = path / "scan.pdf"
+        subprocess.run([cli, source, pdf, "--fast"], check=True)
+        if rasterizer:
+            rendered_pdf = subprocess.run([rasterizer, "-r", "300", "-gray", "-singlefile", pdf, path / "pdf"],
+                                          check=True, capture_output=True)
+            assert b"Unknown segment type" not in rendered_pdf.stderr, rendered_pdf.stderr
+            with Image.open(path / "pdf.pgm") as rendered:
+                assert rendered.getpixel((20, 20)) == 255, "PDF background must be white"
+                assert rendered.getpixel((120, 120)) == 0, "PDF foreground must be black"
+
+        from_pipe = path / "pipe.jb2"
+        pbm = b"P4\n400 300\n" + bytes(byte ^ 0xFF for byte in image.tobytes())
+        subprocess.run([cli, "encode", "-", "-o", from_pipe], input=pbm, check=True)
+        assert from_pipe.read_bytes() == output.read_bytes()
+    print("[OK] CLI 1-bit PNG input, implicit output, PDF export and PBM pipe")
+
 def main() -> int:
+    subprocess.run([TEST_EXE, "--worker-error"], check=True)
+    print("[OK] Worker failure propagates after joining the group")
     raw0, pg0 = make_test_page(400, 300, 0)
+    test_single_page_api(pg0)
     gen1 = encode([pg0], 16)
     sym1 = encode([pg0], 2)
     assert encode([pg0], 0) == sym1, "Single-Page Default (flags=0) nicht balanced"
@@ -184,24 +255,16 @@ def main() -> int:
     lib.jbig2_free_pdf_output(ctypes.byref(po6))
     assert p6_tot < len(gbytes) + sum(len(x) for x in pbytes), 'PDF LossySafe nicht kleiner als Lossless'
     print(f'[OK] PDF-Export (3 Seiten): Globals={len(gbytes)} B | LL={len(gbytes)+sum(len(x) for x in pbytes)} B (0 Bit) | LS={p6_tot} B')
+    test_cli_image_input()
+    test_halftone()
+    test_cli_rejected_inputs()
+    if _IS_WIN:
+        subprocess.run([DLL.parent / "wic_roundtrip_test.exe", "--frame-commit", DLL.resolve()], check=True)
+        print("[OK] WIC frame roundtrip, profile validation, commit conflict and encoder reuse")
     return 0
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-def _test_halftone() -> None:
-    import ctypes, subprocess, tempfile
-    from pathlib import Path
+def test_halftone() -> None:
     from PIL import Image
-
-    lib = ctypes.WinDLL(str(DLL)) if _IS_WIN else ctypes.CDLL(str(DLL))
-    class _Page(ctypes.Structure):
-        _fields_ = [("p", ctypes.c_void_p), ("w", ctypes.c_uint32), ("h", ctypes.c_uint32),
-                    ("s", ctypes.c_uint32), ("dx", ctypes.c_double), ("dy", ctypes.c_double)]
-    fn = lib.jbig2_encode_multipage_1bpp
-    fn.argtypes = [ctypes.POINTER(_Page), ctypes.c_uint32, ctypes.c_int,
-                   ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)), ctypes.POINTER(ctypes.c_size_t)]
-    lib.jbig2_free_buffer.argtypes = [ctypes.c_void_p]
 
     bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
     im = Image.new("1", (256, 256), 1)
@@ -215,16 +278,8 @@ def _test_halftone() -> None:
 
     raw = im.tobytes()
     buf = ctypes.create_string_buffer(raw, len(raw))
-    pg = _Page(ctypes.cast(buf, ctypes.c_void_p), 256, 256, 32, 300.0, 300.0)
-
-    def _enc(flags: int) -> bytes:
-        ptr, sz = ctypes.POINTER(ctypes.c_uint8)(), ctypes.c_size_t(0)
-        assert fn(ctypes.byref(pg), 1, flags, ctypes.byref(ptr), ctypes.byref(sz)) == 0
-        out = ctypes.string_at(ptr, sz.value)
-        lib.jbig2_free_buffer(ptr)
-        return out
-
-    gb, hb = _enc(0), _enc(8)
+    page = Page(ctypes.addressof(buf), 256, 256, 32, 300.0, 300.0)
+    gb, hb = encode([page], 16), encode([page], 8)
     assert len(hb) < len(gb) * 0.5, f"Halftone zu gross: {len(hb)} vs {len(gb)}"
     with tempfile.TemporaryDirectory() as td:
         fg, fh = Path(td) / "g.jb2", Path(td) / "h.jb2"
@@ -236,32 +291,19 @@ def _test_halftone() -> None:
     print(f"[OK] Halftone (4x4): Generic={len(gb)} B | Halftone={len(hb)} B "
           f"({(len(hb)-len(gb))/len(gb)*100:+.1f}%) | 0 Bit")
 
-_test_halftone()
+
+def test_cli_rejected_inputs() -> None:
+    cli = DLL.parent / ("jbig2-cli.exe" if _IS_WIN else "jbig2-cli")
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "input.jb2"
+        for data in (b"", b"This is not a JBIG2 file.", b"\x97JB2\r\n\x1a\n"):
+            path.write_bytes(data)
+            result = subprocess.run([cli, "info", path], capture_output=True)
+            assert result.returncode in (2, 3), result.stderr
+    version = subprocess.run([cli, "--version"], check=True, capture_output=True, text=True)
+    assert "jbig2-tools" in version.stdout
+    print("[OK] CLI rejects empty files, foreign formats and incomplete headers")
 
 
-# 7. Corrupt-Input & Stride-Safety Check (darf nie crashen)
-import tempfile
-bad_inputs = [
-    b"",
-    b"\x97JB2\r\n\x1a\n",
-    b"\x97JB2\r\n\x1a\n\x01\x00\x00\x00\x01",
-    b"\x97JB2\r\n\x1a\n\xff\xff\xff\xff\xff\xff\xff\xff\xff",
-    b"\x97JB2\r\n\x1a\n\x01\x00\x00\x00\x01\x00\x00\x00\x00\x30\x00\x01\x00\x00\x00\x13" + b"\xff" * 19,
-]
-cli_bin = (DLL.parent / ("jbig2-cli.exe" if _IS_WIN else "jbig2-cli"))
-if cli_bin.exists():
-    with tempfile.TemporaryDirectory() as td:
-        for idx, blob in enumerate(bad_inputs):
-            fp = Path(td) / f"bad_{idx}.jb2"
-            fp.write_bytes(blob)
-            r = subprocess.run([str(cli_bin), "info", str(fp)], capture_output=True)
-            assert r.returncode != 0, f"Corrupt input {idx} wurde faelschlich akzeptiert"
-    print(f"[OK] Corrupt-Input-Test ({len(bad_inputs)} kaputte Dateien sauber abgewiesen)")
-    with tempfile.TemporaryDirectory() as td:
-        out_jb2 = Path(td) / "pipe.jb2"
-        pbm = b"P4\n16 16\n" + bytes([0xAA, 0x55] * 16)
-        r = subprocess.run([str(cli_bin), "encode", "-", "-o", str(out_jb2)], input=pbm, capture_output=True)
-        assert r.returncode == 0 and out_jb2.stat().st_size > 13, f"stdin-Pipe fehlgeschlagen: {r.stderr}"
-        r2 = subprocess.run([str(cli_bin), "--version"], capture_output=True, text=True)
-        assert r2.returncode == 0 and "jbig2-tools" in r2.stdout
-    print(f"[OK] CLI stdin-Pipe & --version ({r2.stdout.strip()})")
+if __name__ == "__main__":
+    sys.exit(main())

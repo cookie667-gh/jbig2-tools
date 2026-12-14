@@ -1,14 +1,15 @@
+import argparse
 import re, subprocess, sys
 from pathlib import Path
 from PIL import Image
 
-FOLDERS = [
-    ("01_scans (40)",   Path(r"D:\Marius\Projekte\Corpus100\01_scans")),
-    ("02_text_mixed",   Path(r"D:\Marius\Projekte\Corpus100\02_text_mixed")),
-    ("03_graphics",     Path(r"D:\Marius\Projekte\Corpus100\03_graphics")),
-    ("04_photos (15)",  Path(r"D:\Marius\Projekte\Corpus100\04_photos")),
-    ("05_edgecases",    Path(r"D:\Marius\Projekte\Corpus100\05_edgecases")),
-]
+parser = argparse.ArgumentParser(description="Compare JBIG2 profiles with the Corpus100 PNGs")
+parser.add_argument("corpus", type=Path)
+args = parser.parse_args()
+FOLDERS = ["01_scans", "02_text_mixed", "03_graphics", "04_photos", "05_edgecases"]
+for name in FOLDERS:
+    if len(list((args.corpus / name).glob("*.png"))) < 2:
+        parser.error(f"Expected at least two PNG files in {args.corpus / name}")
 
 RE_MP = re.compile(
     r"MULTI-PAGE \(Global-Dict\)\s*\|\s*([\d.]+)\s*KB\s*\|\s*([\d.]+)ms\s*\|\s*([\d.]+)\s*KB\s*\|\s*([\d.]+)ms"
@@ -26,9 +27,8 @@ print("-" * len(hdr))
 
 tot_raw = tot_png = tot_gen = tot_sym = 0.0; tot_files = 0
 
-for label, folder in FOLDERS:
-    if not folder.exists():
-        continue
+for label in FOLDERS:
+    folder = args.corpus / label
     pngs = sorted(folder.glob("*.png"))
     png_kb = sum(p.stat().st_size for p in pngs) / 1024.0
     raw_kb = 0.0
@@ -38,13 +38,12 @@ for label, folder in FOLDERS:
             raw_kb += (((w + 7) // 8) * h) / 1024.0
 
     proc = subprocess.run(
-        [sys.executable, "tests/bench_symbol.py", str(folder)],
+        [sys.executable, str(Path(__file__).with_name("bench_symbol.py")), str(folder)],
         capture_output=True, text=True, check=True
     )
     m = RE_MP.search(proc.stdout)
     if not m:
-        print(f"{label:<16} | Konnte MULTI-PAGE-Zeile nicht parsen")
-        continue
+        raise SystemExit(f"{label}: missing multi-page benchmark result")
 
     gen_kb, gen_ms, sym_kb, sym_ms = map(float, m.groups())
     tot_raw += raw_kb; tot_png += png_kb; tot_gen += gen_kb; tot_sym += sym_kb; tot_files += len(pngs)

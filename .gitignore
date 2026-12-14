@@ -21,3 +21,7 @@ upgrade_*.ps1
 optimize_*.ps1
 setup_*.ps1
 prepare_github.py
+
+# Python bytecode
+__pycache__/
+*.py[cod]

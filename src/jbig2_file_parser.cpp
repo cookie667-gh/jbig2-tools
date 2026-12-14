@@ -59,7 +59,7 @@ static std::optional<SegHeader> ParseSegHeader(std::span<const uint8_t> data, si
     return SegHeader{ start, pos - start, type, page, data_len };
 }
 
-std::optional<ParsedFile> ParseStandaloneFile(std::span<const uint8_t> data) {
+std::optional<ParsedFile> ParseStandaloneFile(std::span<const uint8_t> data, bool build_decode_streams) {
     if (data.size() < 9 || !std::equal(kSig.begin(), kSig.end(), data.begin())) return std::nullopt;
 
     const uint8_t flags = data[8];
@@ -140,6 +140,9 @@ std::optional<ParsedFile> ParseStandaloneFile(std::span<const uint8_t> data) {
         if (static_cast<uint64_t>(pm.width) * pm.height > kMaxPixels) return std::nullopt;
     }
 
+    out.page_count = max_page;
+    if (!build_decode_streams) return out;
+
     // Zero-Copy Fast-Path: 1 Seite, Sequential, keine Global-Segmente
     if (out.is_sequential && max_page == 1 && !has_global && !segs.empty()) {
         out.zero_copy_single_page = true;
@@ -153,7 +156,6 @@ std::optional<ParsedFile> ParseStandaloneFile(std::span<const uint8_t> data) {
         }
     }
 
-    out.page_count = max_page;
     return out;
 }
 
