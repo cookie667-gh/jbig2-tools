@@ -23,6 +23,13 @@ struct DocumentInfo {
     bool is_sequential = true;
 };
 
+struct PageInfo {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    double dpi_x = 96.0;
+    double dpi_y = 96.0;
+};
+
 class Document {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -39,10 +46,11 @@ public:
 };
 
 std::optional<DocumentInfo> InspectFile(std::span<const uint8_t> file_bytes);
+std::optional<DocumentInfo> InspectFileWithPages(std::span<const uint8_t> file_bytes, std::vector<PageInfo>& pages);
 std::optional<Bitmap1bpp>   DecodePage(std::span<const uint8_t> file_bytes, uint32_t page_index);
 
 struct LosslessEncodeOptions {
-    uint8_t template_id = 0;
+    uint8_t template_id = 0; // Reserved for source compatibility. The encoder uses template 0.
     bool adaptive_templates = false; // Stufe B: Auto-AT-Optimierung fuer Dither/Raster
     bool symbol_coding = true; // Default (balanced): Lossless Symbol Dictionary + Text Region
     bool lossy_symbol = false;

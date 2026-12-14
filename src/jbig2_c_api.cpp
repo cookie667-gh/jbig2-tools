@@ -20,7 +20,7 @@ static inline jbig2::LosslessEncodeOptions OptionsFromFlags(int flags) {
 
 extern "C" {
 
-JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
+JBIG2_API int JBIG2_CALL jbig2_encode_1bpp_ex(
     const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t stride,
     double dpi_x, double dpi_y, int flags, uint8_t** out_buf, size_t* out_size) {
     if (!ValidPage(pixels, width, height, stride) || !out_buf || !out_size) return -1;
@@ -41,6 +41,12 @@ JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
     } catch (...) {
         return -4;
     }
+}
+
+JBIG2_API int JBIG2_CALL jbig2_encode_1bpp(
+    const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t stride,
+    double dpi_x, double dpi_y, int flags, uint8_t** out_buf, size_t* out_size) {
+    return jbig2_encode_1bpp_ex(pixels, width, height, stride, dpi_x, dpi_y, flags, out_buf, out_size);
 }
 
 JBIG2_API void JBIG2_CALL jbig2_free_buffer(uint8_t* buf) {

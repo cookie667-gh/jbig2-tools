@@ -27,10 +27,11 @@ extern "C" {
 #define JBIG2_PROFILE_DEFAULT    JBIG2_PROFILE_BALANCED
 
 typedef struct Jbig2PageInput {
+    /* Rows are MSB first. One means white, zero means black. */
     const uint8_t* pixels;
     uint32_t width;
     uint32_t height;
-    uint32_t stride;
+    uint32_t stride; /* Bytes per row, including padding. */
     double dpi_x;
     double dpi_y;
 } Jbig2PageInput;
@@ -43,6 +44,12 @@ typedef struct Jbig2PdfOutput {
     size_t*   page_sizes;
 } Jbig2PdfOutput;
 
+/* Recommended single-page entry point. Pixels must cover stride * height bytes. */
+JBIG2_API int  JBIG2_CALL jbig2_encode_1bpp_ex(
+    const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t stride,
+    double dpi_x, double dpi_y, int flags, uint8_t** out_buf, size_t* out_size);
+
+/* Compatibility export for v3.1.x callers. The pre-v3.1.0 signature is incompatible. */
 JBIG2_API int  JBIG2_CALL jbig2_encode_1bpp(
     const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t stride,
     double dpi_x, double dpi_y, int flags, uint8_t** out_buf, size_t* out_size);

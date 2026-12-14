@@ -194,7 +194,7 @@ struct DocumentSymbolPlan {
     std::vector<bool> page_has_text;
 };
 
-DocumentSymbolPlan BuildDocumentSymbolPlan(std::span<const Bitmap1bppView> pages, bool lossy_safe = false);
+DocumentSymbolPlan BuildDocumentSymbolPlan(std::span<const Bitmap1bppView> pages, bool lossy_safe, size_t budget);
 
 
 struct PageHalftonePlan {

@@ -1,11 +1,10 @@
 #include "jbig2_mq_internal.h"
+#include "jbig2_workers.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
-#include <thread>
 #include <vector>
 
 namespace jbig2::detail {
@@ -15,31 +14,6 @@ namespace {
 constexpr uint32_t kMinPageInstances   = 32; // Mind. N geclusterte Glyphen auf der Seite
 constexpr uint32_t kMinPageMatchPct    = 35; // Trennt Textseiten (44-76%) sauber von Dither-Scans (9-26%)
 constexpr uint32_t kMaxPageRefinedPct  = 88; // Max. % Refinement-Instanzen
-
-template <typename Fn>
-void RunParallel(size_t count, Fn&& fn) {
-    if (count == 0) return;
-    const unsigned hw = std::thread::hardware_concurrency();
-    const size_t num_threads = std::min<size_t>(count, hw ? static_cast<size_t>(hw) : 4u);
-    if (num_threads <= 1) {
-        for (size_t i = 0; i < count; ++i) fn(i);
-        return;
-    }
-
-    std::atomic<size_t> next_idx{0};
-    auto worker = [&]() {
-        for (;;) {
-            const size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
-            if (i >= count) break;
-            fn(i);
-        }
-    };
-
-    std::vector<std::jthread> threads;
-    threads.reserve(num_threads - 1);
-    for (size_t t = 1; t < num_threads; ++t) threads.emplace_back(worker);
-    worker();
-}
 
 struct BBox { uint32_t x0 = 0xFFFFFFFFu, y0 = 0xFFFFFFFFu, x1 = 0, y1 = 0, count = 0; };
 struct Run  { uint32_t y, x0, x1, label; }; // halb-offen [x0, x1)
@@ -410,34 +384,18 @@ void ExtractGlyphsForPage(const Bitmap1bppView& bmp, uint32_t page_idx,
 
 } // namespace
 
-DocumentSymbolPlan BuildDocumentSymbolPlan(std::span<const Bitmap1bppView> pages, bool lossy_safe) {
+DocumentSymbolPlan BuildDocumentSymbolPlan(std::span<const Bitmap1bppView> pages, bool lossy_safe, size_t budget) {
     DocumentSymbolPlan plan;
     if (pages.empty()) return plan;
 
     // 1. Parallele Run-Length-CCL-Extraktion pro Seite (mit thread-lokalem Runs-Puffer)
     std::vector<std::vector<Glyph>> page_glyphs(pages.size());
-    if (pages.size() == 1) {
-        std::vector<Run> runs;
-        page_glyphs[0].reserve(1500);
-        ExtractGlyphsForPage(pages[0], 0, runs, page_glyphs[0]);
-    } else {
-        const unsigned hw = std::thread::hardware_concurrency();
-        const size_t num_threads = std::min<size_t>(pages.size(), hw ? static_cast<size_t>(hw) : 4u);
-        std::atomic<size_t> next_page{0};
-        auto ccl_worker = [&]() {
-            std::vector<Run> runs;
-            for (;;) {
-                const size_t p = next_page.fetch_add(1, std::memory_order_relaxed);
-                if (p >= pages.size()) break;
-                page_glyphs[p].reserve(1500);
-                ExtractGlyphsForPage(pages[p], static_cast<uint32_t>(p), runs, page_glyphs[p]);
-            }
+    ParallelForWithScratch(pages.size(), budget, [&] {
+        return [&, runs = std::vector<Run>{}](size_t p) mutable {
+            page_glyphs[p].reserve(1500);
+            ExtractGlyphsForPage(pages[p], static_cast<uint32_t>(p), runs, page_glyphs[p]);
         };
-        std::vector<std::jthread> threads;
-        threads.reserve(num_threads > 1 ? num_threads - 1 : 0);
-        for (size_t t = 1; t < num_threads; ++t) threads.emplace_back(ccl_worker);
-        ccl_worker();
-    }
+    });
 
     // Deterministisches Zusammenführen in strikter Seitenreihenfolge
     std::vector<uint32_t> page_total_glyphs(pages.size(), 0);
@@ -468,7 +426,7 @@ DocumentSymbolPlan BuildDocumentSymbolPlan(std::span<const Bitmap1bppView> pages
     std::vector<uint8_t> glyph_holes;
     if (lossy_safe) {
         glyph_holes.resize(glyphs.size());
-        RunParallel((glyphs.size() + 255u) / 256u, [&](size_t blk) { const size_t s = blk * 256u, e = std::min(glyphs.size(), s + 256u); for (size_t hi = s; hi < e; ++hi) glyph_holes[hi] = (glyphs[hi].w >= 10u && glyphs[hi].h >= 12u) ? CountHoles(glyphs[hi]) : 0u; });
+        ParallelFor((glyphs.size() + 255u) / 256u, budget, [&](size_t blk) { const size_t s = blk * 256u, e = std::min(glyphs.size(), s + 256u); for (size_t hi = s; hi < e; ++hi) glyph_holes[hi] = (glyphs[hi].w >= 10u && glyphs[hi].h >= 12u) ? CountHoles(glyphs[hi]) : 0u; });
     }
 
     for (uint32_t i = 0; i < glyphs.size(); ++i) {
@@ -669,7 +627,7 @@ DocumentSymbolPlan BuildDocumentSymbolPlan(std::span<const Bitmap1bppView> pages
     plan.dict_payload.insert(plan.dict_payload.end(), sd_bytes.begin(), sd_bytes.end());
     // 6. Parallele Text Regions & Residual-Bitmaps für aktive Seiten
     constexpr int32_t kStrips = 8;
-    RunParallel(active_pages.size(), [&](size_t ap_idx) {
+    ParallelFor(active_pages.size(), budget, [&](size_t ap_idx) {
         const size_t p = active_pages[ap_idx];
         auto& insts = page_insts[p];
 

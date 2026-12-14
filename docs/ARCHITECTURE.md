@@ -1,7 +1,6 @@
 # Architecture & Encoding Pipeline
 
-`jbig2-wic` is a C++20 lossless JBIG2 encoder (ITU-T T.88) and native Windows Imaging Component (WIC) codec.
-Every encoded page is guaranteed to be **100% bit-exact** after decoding.
+`jbig2-tools` provides a C++20 JBIG2 codec (ITU-T T.88), a cross-platform CLI, and a native Windows Imaging Component (WIC) codec. The `balanced`, `fast`, and `halftone` profiles preserve the input bits. `lossy-safe` can substitute similar glyphs under structural constraints.
 
 ---
 
@@ -19,11 +18,12 @@ When symbol coding is enabled, generic encoding and symbol analysis execute **co
              3. Per-page early-exit & global Segment 0 pruning
              4. Parallel Text Region (GRRD T1) & residual bitmaps
 
-### Threading & Safety Guarantees
-- **RAII Thread Management:** Uses C++20 `std::jthread` so worker threads always join cleanly on scope exit.
-- **Bounded Concurrency:** Generic workers are capped at `hw / 2` threads during multi-page overlap to prevent 2x CPU oversubscription against CCL workers.
-- **No `std::vector<bool>` Races:** `plan.page_has_text` is populated sequentially before parallel text-region workers start; workers write exclusively to disjoint per-page buffers.
-- **Memory Discipline:** Run-length buffers are thread-local and discarded before clustering; residual bitmaps are released (`clear()` + `shrink_to_fit()`) immediately after residual MQ encoding.
+### Threading and memory
+
+- The caller participates in the work. For large documents the generic and symbol branches split the reported hardware concurrency while they overlap. A single reported CPU runs serially. With adaptive tuning off, documents with at most 32 pages, 1,024 pixels per page and 32,768 pixels in total also run serially.
+- Residual and standalone halftone work can use the document's full budget after the preceding stages join. Concurrent calls each have their own budget, scratch buffers and pages.
+- Worker exceptions are collected and rethrown after all started threads have joined. Each worker writes only its assigned result slots. The symbol planner gathers results in page order.
+- Run buffers are local to extraction workers. Residual bitmaps are released after their generic payload is encoded. On decode, the original file buffer is retained only when PDFium can consume a direct slice of it. `info` reads metadata without building decode streams.
 
 ---
 
@@ -54,22 +54,24 @@ Symbol coding is only selected for page `i` if `sym_page_cost + gen_size / 100 <
 
 ---
 
-## 5. Encoding Profiles & C API (v3.1.1)
+## 5. Encoding Profiles & C API
 
-All entry points (`jbig2-cli`, WIC encoder, and C API) share four unified profiles resolved centrally via `OptionsFromFlags(int flags)` in `src/jbig2_c_api.cpp`:
+The CLI and C API expose the same profiles. The WIC encoder accepts frames through `IWICBitmapFrameEncode` and applies `balanced` at document commit, when it can build a shared dictionary across the selected pages. The WIC implementation supplies no encoder property bag.
 
 | Profile | `flags` | Behavior |
 |---|---:|---|
 | `balanced` *(default)* | `0` | Lossless symbol coding + automatic per-page Generic fallback (global cross-page dict for multi-page/PDF) |
 | `fast` | `16` (`JBIG2_FLAG_FAST`) | Pure lossless Generic coding (fastest path) |
-| `lossy-safe` | `6` | Xerox-safe lossy symbol coding (`SBREFINE=0`, 0 structural 2x2 error blocks) |
+| `lossy-safe` | `6` | Lossy symbol coding (`SBREFINE=0`) with glyph-level substitution checks |
 | `halftone` | `8` | Lossless 4x4 halftone coding (Segments 16 & 23) with Generic fallback |
 
-Optional bit `1` (`--at`) enables Adaptive Template tuning as explicit opt-in (off by default to avoid regression on error-diffused photos). Since `v3.1.0`, `jbig2_encode_1bpp` accepts the same `int flags` parameter as `jbig2_encode_multipage_1bpp` and `jbig2_encode_pdf_1bpp`.
+Optional bit `1` (`--at`) enables Adaptive Template tuning as explicit opt-in (off by default to avoid regression on error-diffused photos). For the calling convention, buffer ownership and versioned single-page entry point, see [C API](C_API.md).
 
-## 6. Repository Layout (v3.1.1)
+## 6. Repository Layout
 
 - `include/`: Public headers (`jbig2_core.h`, `jbig2_c_api.h`, `wic_guids.h`).
 - `src/`: Core decoder/encoder (`jbig2_core.cpp`, `jbig2_file_parser.*`, `jbig2_mq_encoder.cpp`, `jbig2_symbol_encoder.cpp`, `jbig2_halftone_encoder.cpp`), C API (`jbig2_c_api.cpp`), CLI (`jbig2_cli.cpp`), Windows WIC codec (`dll_main.cpp`, `wic_decoder.cpp`, `wic_encoder.cpp`, `wic_registry.cpp`, `jbig2_wic.def`), and Windows `VS_VERSION_INFO` template (`version.rc.in`).
 - `linux/` & `scripts/`: Debian packaging (`build-deb.sh`), Linux MIME/thumbnailer install, and Windows WIC install/uninstall PowerShell scripts.
 - `tests/`: C++ unit/WIC tests (`core_test.cpp`, `encoder_test.cpp`, `wic_*_test.cpp`) and Python self-tests/benchmarks (`ci_selftest.py`, `bench_*.py`, `inspect_segments.py`).
+
+- `third_party/stb/stb_image.h`: Vendored PNG reader compiled into the CLI with PNG-only support. A build uses the local header and can run offline.

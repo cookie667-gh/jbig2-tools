@@ -1,9 +1,11 @@
 #include "jbig2_core.h"
+#include "jbig2_workers.h"
 #include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -40,6 +42,19 @@ uint64_t DiffBitmaps(const jbig2::Bitmap1bpp& a, const jbig2::Bitmap1bpp& b) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--worker-error") == 0) {
+        std::atomic<unsigned> finished{0};
+        try {
+            jbig2::detail::RunWorkers(3, [&](size_t i) {
+                if (i == 1) throw std::runtime_error("test worker error");
+                ++finished;
+            });
+        } catch (const std::runtime_error&) {
+            if (finished == 2) return 0;
+        }
+        std::fputs("Worker failure did not propagate after joining the group.\n", stderr);
+        return 1;
+    }
     if (argc == 4 && std::strcmp(argv[1], "--compare") == 0) {
         auto ref_bytes = ReadAll(argv[2]);
         auto tst_bytes = ReadAll(argv[3]);

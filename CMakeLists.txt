@@ -83,6 +83,7 @@ add_executable(core_test tests/core_test.cpp)
 target_link_libraries(core_test PRIVATE jbig2_core)
 
 add_executable(encoder_test tests/encoder_test.cpp)
+target_include_directories(encoder_test PRIVATE src)
 target_link_libraries(encoder_test PRIVATE jbig2_core)
 
 add_executable(jbig2-cli src/jbig2_cli.cpp)

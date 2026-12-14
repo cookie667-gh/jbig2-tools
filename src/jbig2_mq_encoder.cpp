@@ -1,12 +1,11 @@
 #include "jbig2_mq_internal.h"
+#include "jbig2_workers.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include <atomic>
-#include <thread>
 
 
 namespace jbig2 {
@@ -161,33 +160,12 @@ std::vector<uint8_t> EncodeGenericRegionPayload(const Bitmap1bppView& bmp, bool 
 }
 
 template <typename Fn>
-void RunParallelWithCtx(size_t count, Fn&& fn) {
-    if (count <= 1) {
-        std::vector<uint8_t> ctx(65536, 0);
-        for (size_t i = 0; i < count; ++i) fn(i, ctx.data());
-        return;
-    }
-    const unsigned hw = std::thread::hardware_concurrency();
-    const size_t n_threads = std::min<size_t>(count, hw > 0 ? hw : 4u);
-    if (n_threads <= 1) {
-        std::vector<uint8_t> ctx(65536, 0);
-        for (size_t i = 0; i < count; ++i) fn(i, ctx.data());
-        return;
-    }
-    std::atomic<size_t> next{0};
-    std::vector<std::jthread> workers;
-    workers.reserve(n_threads - 1);
-    auto worker = [&]() {
-        std::vector<uint8_t> ctx(65536, 0);
-        for (;;) {
-            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= count) break;
-            fn(i, ctx.data());
-        }
-    };
-    for (size_t t = 1; t < n_threads; ++t) workers.emplace_back(worker);
-    worker();
+void RunParallelWithCtx(size_t count, size_t budget, Fn&& fn) {
+    detail::ParallelForWithScratch(count, budget, [&] {
+        return [&, ctx = std::vector<uint8_t>(65536)](size_t i) mutable { fn(i, ctx.data()); };
+    });
 }
+
 void WritePageInfo(std::vector<uint8_t>& file, uint32_t& seg, uint32_t page, const Bitmap1bppView& bmp) {
     WriteSegHdr(file, seg++, 48, page, 19);
     PushBE32(file, bmp.width); PushBE32(file, bmp.height);
@@ -212,17 +190,29 @@ struct PreparedDocument {
 PreparedDocument PrepareDocument(std::span<const Bitmap1bppView> pages, LosslessEncodeOptions opts) {
     PreparedDocument out;
     if (pages.empty()) return out;
+    // Keep short, cheap pages serial. Adaptive tuning can dominate even a small image.
+    constexpr uint64_t kSerialPagePixels = 1024;
+    constexpr uint64_t kSerialDocumentPixels = 32768;
+    constexpr size_t kSerialPageCount = 32;
+    bool small_document = !opts.adaptive_templates && pages.size() <= kSerialPageCount;
+    uint64_t small_pixels = 0;
     for (const auto& p : pages) {
         if (!p.pixels || p.width == 0 || p.height == 0 || p.stride < (p.width + 7) / 8 || p.pixel_bytes < static_cast<size_t>(p.stride) * p.height) return out;
+        if (small_document) {
+            const uint64_t pixels = static_cast<uint64_t>(p.width) * p.height;
+            small_document = pixels <= kSerialPagePixels && small_pixels + pixels <= kSerialDocumentPixels;
+            if (small_document) small_pixels += pixels;
+        }
     }
+    const size_t budget = small_document ? 1 : detail::HardwareThreads();
     out.gen_payloads.resize(pages.size());
     out.use_sym.assign(pages.size(), 0);
     out.use_ht.assign(pages.size(), 0);
     if (opts.halftone_coding) out.ht_plans.resize(pages.size());
     if (!opts.symbol_coding && !opts.lossy_symbol) {
-        RunParallelWithCtx(pages.size(), [&](size_t i, uint8_t* ctx) { out.gen_payloads[i] = EncodeGenericRegionPayload(pages[i], opts.adaptive_templates, ctx); });
+        RunParallelWithCtx(pages.size(), budget, [&](size_t i, uint8_t* ctx) { out.gen_payloads[i] = EncodeGenericRegionPayload(pages[i], opts.adaptive_templates, ctx); });
         if (opts.halftone_coding) {
-            RunParallelWithCtx(pages.size(), [&](size_t i, uint8_t*) {
+            detail::ParallelFor(pages.size(), budget, [&](size_t i) {
                 out.ht_plans[i] = detail::BuildPageHalftonePlan(pages[i]);
                 if (out.ht_plans[i].valid && out.ht_plans[i].dict_payload.size() + out.ht_plans[i].region_payload.size() + 24u < out.gen_payloads[i].size()) out.use_ht[i] = 1;
             });
@@ -230,33 +220,28 @@ PreparedDocument PrepareDocument(std::span<const Bitmap1bppView> pages, Lossless
         out.ok = true; return out;
     }
     out.res_payloads.resize(pages.size());
-    std::jthread gen_worker([&]() {
-        if (pages.size() <= 1) {
-            std::vector<uint8_t> ctx(65536, 0);
-            out.gen_payloads[0] = EncodeGenericRegionPayload(pages[0], opts.adaptive_templates, ctx.data());
-            return;
-        }
-        const unsigned hw = std::thread::hardware_concurrency();
-        const size_t gen_threads = std::min<size_t>(pages.size(), std::max<size_t>(1u, (hw ? hw : 4u) / 2u));
-        std::atomic<size_t> next_gen{0};
-        auto worker = [&]() {
-            std::vector<uint8_t> ctx(65536, 0);
-            for (;;) {
-                const size_t i = next_gen.fetch_add(1, std::memory_order_relaxed);
-                if (i >= pages.size()) break;
-                out.gen_payloads[i] = EncodeGenericRegionPayload(pages[i], opts.adaptive_templates, ctx.data());
+    const size_t generic_budget = std::max<size_t>(1, budget / 2);
+    auto encode_generic = [&] {
+        RunParallelWithCtx(pages.size(), generic_budget, [&](size_t i, uint8_t* ctx) {
+            out.gen_payloads[i] = EncodeGenericRegionPayload(pages[i], opts.adaptive_templates, ctx);
+        });
+    };
+    if (budget == 1) {
+        encode_generic();
+        out.plan = detail::BuildDocumentSymbolPlan(pages, opts.lossy_symbol, 1);
+    } else {
+        detail::RunWorkers(2, [&](size_t worker) {
+            if (worker == 0) {
+                out.plan = detail::BuildDocumentSymbolPlan(pages, opts.lossy_symbol, budget - generic_budget);
+            } else {
+                encode_generic();
             }
-        };
-        std::vector<std::jthread> pool; pool.reserve(gen_threads > 1 ? gen_threads - 1 : 0);
-        for (size_t t = 1; t < gen_threads; ++t) pool.emplace_back(worker);
-        worker();
-    });
-    out.plan = detail::BuildDocumentSymbolPlan(pages, opts.lossy_symbol);
-    gen_worker.join();
+        });
+    }
     std::vector<size_t> res_pages;
     if (out.plan.valid) { res_pages.reserve(pages.size()); for (size_t i = 0; i < pages.size(); ++i) if (out.plan.page_has_text[i]) res_pages.push_back(i); }
     if (!res_pages.empty()) {
-        RunParallelWithCtx(res_pages.size(), [&](size_t r_idx, uint8_t* ctx) {
+        RunParallelWithCtx(res_pages.size(), budget, [&](size_t r_idx, uint8_t* ctx) {
             const size_t i = res_pages[r_idx];
             Bitmap1bppView rv = pages[i]; rv.pixels = out.plan.residuals[i].data(); rv.pixel_bytes = out.plan.residuals[i].size();
             out.res_payloads[i] = EncodeGenericRegionPayload(rv, opts.adaptive_templates, ctx);
@@ -278,7 +263,7 @@ PreparedDocument PrepareDocument(std::span<const Bitmap1bppView> pages, Lossless
         for (size_t i = 0; i < pages.size(); ++i) {
             if (!(out.emit_global_dict && out.use_sym[i])) ht_pages.push_back(i);
         }
-        RunParallelWithCtx(ht_pages.size(), [&](size_t idx, uint8_t*) {
+        detail::ParallelFor(ht_pages.size(), budget, [&](size_t idx) {
             const size_t i = ht_pages[idx];
             out.ht_plans[i] = detail::BuildPageHalftonePlan(pages[i]);
             if (out.ht_plans[i].valid && out.ht_plans[i].dict_payload.size() + out.ht_plans[i].region_payload.size() + 24u < out.gen_payloads[i].size()) out.use_ht[i] = 1;
@@ -351,7 +336,6 @@ PdfEncodedDocument EncodePdfDocumentView(std::span<const Bitmap1bppView> pages, 
             WriteSegHdr(ps, seg++, 39, 1, static_cast<uint32_t>(prep.gen_payloads[i].size()));
             ps.insert(ps.end(), prep.gen_payloads[i].begin(), prep.gen_payloads[i].end());
         }
-        WriteSegHdr(ps, seg++, 49, 1, 0);
     }
     return pdf;
 }

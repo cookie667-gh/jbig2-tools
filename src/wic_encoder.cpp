@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <vector>
 
 using Microsoft::WRL::ClassicCom;
@@ -139,7 +140,8 @@ public:
     }
 
     IFACEMETHODIMP Commit() override {
-        if (!initialized_ || !size_set_ || committed_) return WINCODEC_ERR_WRONGSTATE;
+        if (!initialized_ || !size_set_ || committed_ || cur_line_ != bmp_.height)
+            return WINCODEC_ERR_WRONGSTATE;
         std::scoped_lock lock(state_->mtx);
         if (state_->committed) return WINCODEC_ERR_WRONGSTATE;
         state_->pages.push_back(std::move(bmp_));
@@ -202,7 +204,14 @@ public:
         std::scoped_lock lock(state_->mtx);
         if (!stream_ || state_->committed || state_->pages.empty()) return WINCODEC_ERR_WRONGSTATE;
 
-        auto encoded = jbig2::EncodeLosslessDocument(state_->pages);
+        std::vector<uint8_t> encoded;
+        try {
+            encoded = jbig2::EncodeLosslessDocument(state_->pages);
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        } catch (...) {
+            return E_FAIL;
+        }
         if (encoded.empty()) return E_FAIL;
 
         size_t offset = 0;

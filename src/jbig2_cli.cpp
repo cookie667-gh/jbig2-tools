@@ -389,7 +389,7 @@ void PrintUsage() {
         << "  -h, --help         Show this help\n"
         << "  --version          Show the version\n"
         << "Existing JBIG2 files:\n"
-        << "  jbig2-cli info <in.jb2|->                              Show page information\n"
+        << "  jbig2-cli info <in.jb2|-> [--verify]                   Show page information\n"
         << "  jbig2-cli decode <in.jb2|-> <out.png|out.pbm> [--page N] Export a full-size page\n"
         << "  jbig2-cli thumb <in.jb2|-> <out.png> <max_size>         Make a first-page thumbnail\n";
 }
@@ -513,12 +513,19 @@ int main(int argc, char** argv) {
     if (cmd == "info" && argc >= 3) {
         std::vector<uint8_t> data;
         if (!ReadFile(argv[2], data)) { std::cerr << "Cannot read: " << argv[2] << "\n"; return 2; }
+        const bool verify = argc == 4 && std::string(argv[3]) == "--verify";
+        if (argc != 3 && !verify) { PrintUsage(); return 1; }
+        std::vector<jbig2::PageInfo> pages;
+        const auto info = jbig2::InspectFileWithPages(data, pages);
+        if (!info) { std::cerr << "Invalid JBIG2 file\n"; return 3; }
+        std::cout << "Pages: " << info->page_count << " | Sequential: " << (info->is_sequential ? "yes" : "no") << "\n";
+        for (size_t i = 0; i < pages.size(); ++i)
+            std::cout << "  Page " << i << ": " << pages[i].width << "x" << pages[i].height << "\n";
+        if (!verify) return 0;
         auto doc = jbig2::Document::Open(std::move(data));
         if (!doc) { std::cerr << "Invalid JBIG2 file\n"; return 3; }
-        std::cout << "Pages: " << doc->PageCount() << " | Sequential: " << (doc->IsSequential() ? "yes" : "no") << "\n";
         for (uint32_t i = 0; i < doc->PageCount(); ++i) {
-            auto pg = doc->DecodePage(i);
-            if (pg) std::cout << "  Page " << i << ": " << pg->width << "x" << pg->height << "\n";
+            if (!doc->DecodePage(i)) { std::cerr << "Cannot decode page " << i << "\n"; return 3; }
         }
         return 0;
     }
@@ -530,7 +537,8 @@ int main(int argc, char** argv) {
         }
         std::vector<uint8_t> data;
         if (!ReadFile(argv[2], data)) { std::cerr << "Cannot read: " << argv[2] << "\n"; return 2; }
-        auto bmp = jbig2::DecodePage(data, page_idx);
+        auto doc = jbig2::Document::Open(std::move(data));
+        auto bmp = doc ? doc->DecodePage(page_idx) : std::nullopt;
         if (!bmp) { std::cerr << "Decode failed\n"; return 3; }
         const std::string out = argv[3];
         const bool ok = EndsWithCI(out, ".png")
@@ -544,7 +552,8 @@ int main(int argc, char** argv) {
         const uint32_t sz = static_cast<uint32_t>(std::stoul(argv[4]));
         std::vector<uint8_t> data;
         if (!ReadFile(argv[2], data)) { std::cerr << "Cannot read: " << argv[2] << "\n"; return 2; }
-        auto bmp = jbig2::DecodePage(data, 0);
+        auto doc = jbig2::Document::Open(std::move(data));
+        auto bmp = doc ? doc->DecodePage(0) : std::nullopt;
         if (!bmp) { std::cerr << "Decode failed\n"; return 3; }
         if (!WriteThumbnailPng(argv[3], *bmp, sz)) { std::cerr << "Cannot write thumbnail\n"; return 4; }
         return 0;

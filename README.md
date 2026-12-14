@@ -12,14 +12,14 @@ A fast, zero-dependency, cross-platform **JBIG2 (ITU-T T.88)** toolkit for **Win
 - **Fast Lossless MQ Encoder:** Custom ITU-T T.88 Generic Region encoder (Template 0 + TPGDON, 8-pixel byte-chunking) with multi-page support (`IWICBitmapEncoder`).
 - **Optional LossySafe Symbol Mode (`flags=6`):** Opt-in `SBREFINE=0` symbol coding with a 4-stage Xerox-substitution guard (small-glyph exact match, hole topology check, 2x2 XOR block & 3x3 cluster filter) — up to **-51% vs. Generic** on 300-DPI scans with **0** structural 2x2 error blocks.
 - **Lossless Halftone Region Mode (`flags=8`):** ITU-T T.88 Segments 16 & 23 (4x4 pattern dictionary + Popcount-sorted Gray-code bitplanes) with L1-bitset extraction and automatic Generic fallback (> 64 patterns) — up to **-82.0% vs. Generic** on periodic 4x4 cell halftones with **0-bit diff**.
-- **Zero-Copy C API & PDF Stream Export:** Exported `jbig2_encode_1bpp`, `jbig2_encode_multipage_1bpp`, and `jbig2_encode_pdf_1bpp` (ISO 32000-1 §7.4.7 `/JBIG2Globals` + per-page streams without file header/EOF) for direct in-memory encoding from Python (`ctypes`) or C/C++.
+- **C API & PDF Stream Export:** Exported `jbig2_encode_1bpp_ex`, `jbig2_encode_multipage_1bpp`, and `jbig2_encode_pdf_1bpp` (ISO 32000-1 §7.4.7 `/JBIG2Globals` + per-page streams without file header/EOF) for in-memory encoding from Python (`ctypes`) or C/C++. Input bitmaps are borrowed for the duration of the call.
 - **Standalone CLI (`jbig2-cli`):** Convert 1-bit PNG or P4 PBM to `.jb2` or PDF, inspect JBIG2 files, or export full-size pages and thumbnails.
 - **Linux Shared Library & Thumbnails:** Native `libjbig2.so` (`ctypes`/C API) plus Freedesktop `.thumbnailer` & MIME integration for Nautilus, Thunar, Nemo, and Caja.
 - **Single-File Windows DLL:** Statically linked CRT (`/MT`) — no VC++ Redistributable required.
 
 ## Encoding Profiles & C API
 
-All entry points (`jbig2-cli`, Windows WIC encoder, and C API `flags=0`) default to **`balanced`** across single-page, multi-page, and PDF export:
+The CLI and C API offer the following profiles. The Windows WIC encoder uses the **`balanced`** profile and exposes no profile setting.
 
 | Profile (`--profile`) | C API Macro | `flags` | Description |
 |---|---|---:|---|
@@ -28,7 +28,7 @@ All entry points (`jbig2-cli`, Windows WIC encoder, and C API `flags=0`) default
 | **`lossy-safe`** | `JBIG2_PROFILE_LOSSY_SAFE` | `6` | Xerox-safe lossy Symbol coding (`SBREFINE=0`, 4-stage guard) |
 | **`halftone`** | `JBIG2_PROFILE_HALFTONE` | `8` | Lossless 4x4 Halftone + automatic Generic fallback (>64 patterns) |
 
-Optional bit flag `JBIG2_FLAG_AT_TUNING` (`1`) can be ORed with any profile. All three C API encoders (`jbig2_encode_1bpp`, `jbig2_encode_multipage_1bpp`, `jbig2_encode_pdf_1bpp`) accept `int flags`.
+Optional bit flag `JBIG2_FLAG_AT_TUNING` (`1`) can be ORed with any profile. See the [C API guide](docs/C_API.md) for entry points, buffer ownership and migration.
 
 ## CLI Quick Start
 
@@ -40,7 +40,7 @@ jbig2-cli page1.png page2.png -o document.jb2
 
 A single input without an output path creates `input.jb2` beside the source. Use `-o` to choose another path if that name is taken. On Windows, run `jbig2-cli.exe`. The CLI accepts black-and-white 1-bit PNG and binary P4 PBM. The existing pipe form is `jbig2-cli encode - -o output.jb2`. The resolution defaults to 300 DPI and can be set with `--dpi`.
 
-For existing JBIG2 files, `info` shows page information, `decode` exports a full-resolution page as PNG or PBM, and `thumb` creates a preview of the first page.
+For existing JBIG2 files, `info` shows page information (`info FILE --verify` also decodes every page), `decode` exports a full-resolution page as PNG or PBM, and `thumb` creates a preview of the first page.
 
 ## Benchmarks
 
@@ -52,14 +52,14 @@ Measured with **`jbig2-tools` v3.1.1** (Windows x64 MSVC, single-page 1bpp via `
 | **Leptonica** (`corpus_ext`, 6 scans) | 494.1 KB | 244.8 KB | **243.9 KB** | **-50.6%** | **169.0 KB** | **-65.8%** | 54 / 57 / 93 ms |
 | **Combined (106 files)** | **3,598.8 KB** | **2,051.3 KB** | **1,859.9 KB** | **-48.3%** | **1,780.9 KB** | **-50.5%** | **450 / 542 / 567 ms** |
 
-- **`balanced` (default):** Lossless symbol coding with automatic per-page Generic fallback — halves clean text/mixed docs (`02_text_mixed`: 343.8 -> 164.1 KB, **-52.3%**) with **0% regression** on scans, graphics, and photos.
+- **`balanced` (default):** Lossless symbol coding with automatic per-page Generic fallback — halves clean text/mixed docs (`02_text_mixed`: 343.8 -> 164.1 KB, **-52.3%**) in the reference corpus. Encoded sizes were identical to `fast` on those scans, graphics, and photos.
 - **`lossy-safe` (`flags=6`):** Xerox-safe symbol coding (`SBREFINE=0`, 0 structural 2x2 error blocks) — reaches **-65.8% vs. PNG** across the 6 Leptonica scans (up to **-77.4%** on `eurotext.png`).
-- **Multi-page & PDF Export:** Zero-copy `jbig2_encode_pdf_1bpp` shares a cross-page global symbol dictionary (`/JBIG2Globals`) and encodes a 7-page 300-DPI scan set in ~100-120 ms. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the full breakdown (incl. `jbig2enc` comparison & `halftone`).
+- **Multi-page & PDF Export:** `jbig2_encode_pdf_1bpp` can share a cross-page global symbol dictionary (`/JBIG2Globals`) and encodes a 7-page 300-DPI scan set in ~100-120 ms. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the full breakdown (incl. `jbig2enc` comparison & `halftone`).
 
 ## Installation (Windows x64)
-Run PowerShell **as Administrator**:
+Run PowerShell **as Administrator** from the extracted Windows release ZIP:
 ```powershell
-.\scripts\install.ps1
+.\install.ps1
 ```
 
 ## Installation (Linux x64)
@@ -68,11 +68,18 @@ Run PowerShell **as Administrator**:
 sudo apt install ./jbig2-tools_*_amd64.deb
 ```
 
-**Generic Linux tarball or from source:**
+**Generic Linux tarball** (from the extracted directory):
 ```bash
 sudo ./install-linux.sh          # system-wide (/usr/local)
 # or user-local (~/.local):
 ./install-linux.sh --user
+```
+
+**From source** (from the repository root, after building):
+```bash
+sudo bash linux/install-linux.sh build
+# or user-local (~/.local):
+bash linux/install-linux.sh build --user
 ```
 
 ## Build from Source
@@ -91,6 +98,7 @@ JBIG2_BUILD_DIR=build python3 tests/ci_selftest.py
 
 ## Documentation
 
+- [C API](docs/C_API.md) — bitmap layout, ownership, return codes, ABI migration
 - [Architecture & Encoding Pipeline](docs/ARCHITECTURE.md) — MQ coder, Run-Length 4-CCL, GRRD T1 refinement, std::jthread overlap
 - [Benchmarks](docs/BENCHMARKS.md) — Progression (v2.1 to v3.1.1), Corpus100 & Leptonica benchmarks (-48.3% lossless / -50.5% lossy-safe vs. PNG)
 - [Changelog](CHANGELOG.md) — Release history

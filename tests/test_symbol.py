@@ -51,7 +51,7 @@ def encode(flags: int) -> bytes:
     finally:
         lib.jbig2_free_buffer(ptr)
 
-b_gen = encode(0)
+b_gen = encode(16)
 b_sym = encode(2)
 
 with tempfile.TemporaryDirectory() as tmp:
