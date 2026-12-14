@@ -28,6 +28,9 @@ jobs:
       - name: Run Automated Codec Self-Test
         run: python tests/ci_selftest.py
 
+      - name: Run Registered WIC Application Test
+        run: python tests/wic_application_test.py
+
       - name: Package Windows Release Zip
         shell: pwsh
         run: |
