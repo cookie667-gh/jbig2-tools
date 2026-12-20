@@ -19,6 +19,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <zlib.h>
 #ifdef _WIN32
 #  include <fcntl.h>
 #  include <io.h>
@@ -70,30 +71,9 @@ bool EndsWithCI(const std::string& s, const std::string& suf) {
     return true;
 }
 
-// --- Zero-Dependency PNG Writer (uncompressed DEFLATE stored blocks, 100% standard) ---
+// --- PNG writer ---
 uint32_t Crc32(const uint8_t* data, size_t len) {
-    static std::array<uint32_t, 256> tbl{};
-    static bool init = false;
-    if (!init) {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            tbl[i] = c;
-        }
-        init = true;
-    }
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i) c = tbl[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
-
-uint32_t Adler32(const uint8_t* data, size_t len) {
-    uint32_t a = 1, b = 0;
-    for (size_t i = 0; i < len; ++i) {
-        a = (a + data[i]) % 65521u;
-        b = (b + a) % 65521u;
-    }
-    return (b << 16) | a;
+    return static_cast<uint32_t>(crc32_z(0, data, len));
 }
 
 void PushBE32(std::vector<uint8_t>& v, uint32_t x) {
@@ -113,34 +93,30 @@ void PushChunk(std::vector<uint8_t>& png, const char type[4], const uint8_t* dat
 
 bool WritePngRaw(const std::string& path, uint32_t w, uint32_t h, uint8_t bit_depth,
                  const uint8_t* rows, uint32_t row_bytes, uint32_t stride) {
+    const size_t raw_size = static_cast<size_t>(h) * (1u + row_bytes);
+    if (raw_size > 0x7fffffffu) return false;
     std::vector<uint8_t> raw;
-    raw.reserve(static_cast<size_t>(h) * (1u + row_bytes));
+    raw.reserve(raw_size);
     for (uint32_t y = 0; y < h; ++y) {
-        raw.push_back(0x00); // Filter: None
-        const uint8_t* r = rows + static_cast<size_t>(y) * stride;
-        raw.insert(raw.end(), r, r + row_bytes);
+        const uint8_t* row = rows + static_cast<size_t>(y) * stride;
+        if (bit_depth == 8 && y > 0) {
+            raw.push_back(0x02); // Up
+            const uint8_t* previous = row - stride;
+            for (uint32_t x = 0; x < row_bytes; ++x)
+                raw.push_back(static_cast<uint8_t>(row[x] - previous[x]));
+        } else {
+            raw.push_back(0x00); // None
+            raw.insert(raw.end(), row, row + row_bytes);
+        }
     }
 
-    // Zlib stored stream
-    std::vector<uint8_t> z;
-    z.reserve(raw.size() + (raw.size() / 65535u + 1u) * 5u + 6u);
-    z.push_back(0x78);
-    z.push_back(0x01);
-    size_t pos = 0;
-    while (pos < raw.size() || pos == 0) {
-        const size_t n = std::min<size_t>(65535u, raw.size() - pos);
-        const bool last = (pos + n >= raw.size());
-        z.push_back(last ? 0x01 : 0x00);
-        z.push_back(static_cast<uint8_t>(n & 0xFFu));
-        z.push_back(static_cast<uint8_t>((n >> 8) & 0xFFu));
-        const uint16_t nlen = static_cast<uint16_t>(~n);
-        z.push_back(static_cast<uint8_t>(nlen & 0xFFu));
-        z.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFFu));
-        if (n > 0) z.insert(z.end(), raw.data() + pos, raw.data() + pos + n);
-        pos += n;
-        if (last) break;
-    }
-    PushBE32(z, Adler32(raw.data(), raw.size()));
+    const auto source_size = static_cast<uLong>(raw_size);
+    uLongf compressed_size = compressBound(source_size);
+    std::vector<uint8_t> z(compressed_size);
+    if (compress2(z.data(), &compressed_size, raw.data(), source_size, Z_BEST_SPEED) != Z_OK ||
+        compressed_size > 0x7fffffffu)
+        return false;
+    z.resize(compressed_size);
 
     std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
     std::vector<uint8_t> ihdr;

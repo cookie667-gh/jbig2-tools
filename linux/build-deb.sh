@@ -32,7 +32,7 @@ Version: ${VERSION}
 Section: graphics
 Priority: optional
 Architecture: ${ARCH}
-Depends: libc6 (>= 2.36), libstdc++6 (>= 12)
+Depends: libc6 (>= 2.36), libstdc++6 (>= 12), zlib1g (>= 1:1.2.9)
 Maintainer: Marius Koch <m.koch.essen@gmail.com>
 Homepage: https://github.com/cookie667-gh/jbig2-tools
 Description: Fast zero-dependency JBIG2 (ITU-T T.88) toolkit

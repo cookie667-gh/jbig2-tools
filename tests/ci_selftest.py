@@ -142,9 +142,17 @@ def test_cli_image_input() -> None:
         output = source.with_suffix(".jb2")
         decoded = path / "decoded.png"
         subprocess.run([cli, "decode", output, decoded], check=True)
+        assert decoded.stat().st_size < len(image.tobytes()), "Expected compressed 1-bit PNG"
         with Image.open(decoded) as actual:
-            assert actual.size == image.size
+            assert actual.mode == "1" and actual.size == image.size
             assert ImageChops.difference(actual.convert("L"), image.convert("L")).getbbox() is None
+
+        thumbnail = path / "thumbnail.png"
+        subprocess.run([cli, "thumb", output, thumbnail, "200"], check=True)
+        with Image.open(thumbnail) as actual:
+            assert actual.mode == "L" and actual.size == (200, 150)
+            assert actual.getpixel((0, 0)) == 255 and actual.getpixel((52, 52)) == 0
+            assert thumbnail.stat().st_size < len(actual.tobytes()), "Expected compressed thumbnail PNG"
 
         indexed_source = path / "indexed.png"
         indexed = Image.new("P", (13, 9), 0)

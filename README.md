@@ -4,7 +4,7 @@
 > [![Latest Release](https://img.shields.io/github/v/release/cookie667-gh/jbig2-tools?label=Latest%20Release)](https://github.com/cookie667-gh/jbig2-tools/releases/latest) — Zero-copy PDF `/JBIG2Globals` stream export, lossless 4x4 Halftone Region coding (`flags=8`), optional `LossySafe` symbol coding (4-stage Xerox guard) & 0-bit lossless GRRD T1 symbol coding.
 
 
-A fast, zero-dependency, cross-platform **JBIG2 (ITU-T T.88)** toolkit for **Windows x64** (`jbig2_wic.dll` WIC codec) and **Linux x64** (`libjbig2.so`, `jbig2-cli`, Freedesktop thumbnailer).
+A cross-platform **JBIG2 (ITU-T T.88)** toolkit for **Windows x64** (`jbig2_wic.dll` WIC codec) and **Linux x64** (`libjbig2.so`, `jbig2-cli`, Freedesktop thumbnailer).
 
 ## Features
 - **Secure Decoder:** Built on vendored PDFium (`core/fxcodec/jbig2`) including FaxG4 (MMR) support and DoS/OOM protection.
@@ -41,6 +41,7 @@ jbig2-cli page1.png page2.png -o document.jb2
 A single input without an output path creates `input.jb2` beside the source. Use `-o` to choose another path if that name is taken. On Windows, run `jbig2-cli.exe`. The CLI accepts black-and-white 1-bit PNG and binary P4 PBM. The existing pipe form is `jbig2-cli encode - -o output.jb2`. The resolution defaults to 300 DPI and can be set with `--dpi`.
 
 For existing JBIG2 files, `info` shows page information (`info FILE --verify` also decodes every page), `decode` exports a full-resolution page as PNG or PBM, and `thumb` creates a preview of the first page.
+The CLI writes losslessly compressed PNGs at zlib level 1. Linux CLI binaries use the system zlib (`zlib1g` on Debian-based distributions).
 
 ## Benchmarks
 
@@ -84,12 +85,16 @@ bash linux/install-linux.sh build --user
 
 ## Build from Source
 **Windows (MSVC):**
+
+Set `VCPKG_INSTALLATION_ROOT` to your vcpkg installation directory.
+
 ```powershell
-cmake -B build -A x64
+vcpkg install zlib:x64-windows-static
+cmake -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
 cmake --build build --config Release
 ```
 
-**Linux (GCC / Ninja):**
+**Linux (GCC / Ninja)** requires the zlib development headers (`zlib1g-dev` on Debian-based distributions).
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
