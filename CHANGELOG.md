@@ -3,6 +3,22 @@
 All notable changes to **jbig2-tools** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.2.0] - 2026-12-20
+
+### Added
+- The CLI imports and exports multipage 1-bit TIFF, including CCITT Group 4 output. Windows uses WIC. Linux loads optional libtiff at runtime.
+- The CLI exports existing JBIG2 documents and selected pages to PDF.
+
+### Changed
+- CLI page numbers start at 1 in `info` and `--page`.
+- Symbol extraction confirms predominantly dithered pages before allocating run labels when its row sample indicates noise.
+
+### Fixed
+- Invalid CLI output extensions produce an error. The desktop thumbnailer requests PNG explicitly.
+- TIFF import applies the orientation tag without resampling and swaps the resolution axes for transposed pages.
+- Linux TIFF export retains the permission bits of existing files and uses the process umask for new files.
+- The PDF writer retains nonzero page dimensions at very high DPI.
+
 ## [0.3.1.3] - 2026-12-20
 
 The first release under the reset version numbering. The code includes the changes released as v3.1.3. Earlier release downloads are available in [jbig2-tools-legacy](https://github.com/cookie667-gh/jbig2-tools-legacy/releases).
