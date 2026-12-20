@@ -38,7 +38,7 @@ jbig2-cli input.png output.pdf
 jbig2-cli page1.png page2.png -o document.jb2
 ```
 
-A single input without an output path creates `input.jb2` beside the source. Use `-o` to choose another path if that name is taken. On Windows, run `jbig2-cli.exe`. The CLI accepts black-and-white 1-bit PNG and binary P4 PBM. The existing pipe form is `jbig2-cli encode - -o output.jb2`. The resolution defaults to 300 DPI and can be set with `--dpi`.
+A single input without an output path creates `input.jb2` beside the source. Use `-o` to choose another path if that name is taken. On Windows, run `jbig2-cli.exe`. The CLI accepts black-and-white 1-bit PNG, including Adam7-interlaced images, and binary P4 PBM. The existing pipe form is `jbig2-cli encode - -o output.jb2`. The resolution defaults to 300 DPI and can be set with `--dpi`.
 
 For existing JBIG2 files, `info` shows page information (`info FILE --verify` also decodes every page), `decode` exports a full-resolution page as PNG or PBM, and `thumb` creates a preview of the first page.
 The CLI writes losslessly compressed PNGs at zlib level 1. Linux CLI binaries use the system zlib (`zlib1g` on Debian-based distributions).
@@ -112,4 +112,3 @@ JBIG2_BUILD_DIR=build python3 tests/ci_selftest.py
 ## License
 - Codec & MQ Encoder: **BSD-3-Clause License**
 - Vendored PDFium JBIG2/Fax decoder: **BSD-3-Clause** (see `third_party/pdfium/LICENSE`)
-- Vendored PNG reader: **stb_image** (MIT or public domain, see `third_party/stb/stb_image.h`)

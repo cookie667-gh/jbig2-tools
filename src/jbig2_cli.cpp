@@ -1,4 +1,5 @@
 #include "jbig2_core.h"
+#include "jbig2_png_reader.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +15,6 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <span>
 #include <sstream>
 #include <string>
@@ -24,12 +24,6 @@
 #  include <fcntl.h>
 #  include <io.h>
 #endif
-
-// PNG-only build of the stb_image decoder also used by smart-dither.
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_PNG
-#define STBI_NO_STDIO
-#include "stb_image.h"
 
 namespace {
 
@@ -176,53 +170,13 @@ bool ReadPbmP4(std::span<const uint8_t> buf, jbig2::Bitmap1bpp& out, double dpi)
     return true;
 }
 
-const char* ReadPng1bpp(std::span<const uint8_t> data, jbig2::Bitmap1bpp& bmp, double dpi) {
-    // IHDR starts immediately after the signature. Its ninth byte is the bit depth.
-    if (data.size() < 33 || std::memcmp(data.data() + 12, "IHDR", 4) != 0 || data[24] != 1)
-        return "Expected a 1-bit PNG";
-    if (data.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
-        return "PNG file is too large";
-
-    const int size = static_cast<int>(data.size());
-    int width = 0, height = 0;
-    if (!stbi_info_from_memory(data.data(), size, &width, &height, nullptr))
-        return "Invalid PNG header";
-    if (width <= 0 || height <= 0 || width > 65536 || height > 65536 ||
-        static_cast<uint64_t>(width) * height > 256ull * 1024 * 1024)
-        return "PNG dimensions exceed the JBIG2 limits";
-
-    // Decode the palette and transparency before packing. Transparent pixels are white.
-    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> rgba(
-        stbi_load_from_memory(data.data(), size, &width, &height, nullptr, STBI_rgb_alpha),
-        stbi_image_free);
-    if (!rgba) return "Cannot decode PNG";
-
-    bmp.width = static_cast<uint32_t>(width);
-    bmp.height = static_cast<uint32_t>(height);
-    bmp.stride = (bmp.width + 7u) / 8u;
-    bmp.dpi_x = bmp.dpi_y = dpi;
-    bmp.pixels.assign(static_cast<size_t>(bmp.stride) * bmp.height, 0xFF);
-    const auto* pixel = rgba.get();
-    for (uint32_t y = 0; y < bmp.height; ++y) {
-        auto* row = bmp.pixels.data() + static_cast<size_t>(y) * bmp.stride;
-        for (uint32_t x = 0; x < bmp.width; ++x, pixel += 4) {
-            if (pixel[3] == 0 || (pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255))
-                continue;
-            if (pixel[3] != 255 || pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
-                return "1-bit PNG must contain black and white pixels";
-            row[x / 8] &= static_cast<uint8_t>(~(0x80u >> (x % 8)));
-        }
-    }
-    return nullptr;
-}
-
 const char* ReadEncodeInput(const std::string& path, jbig2::Bitmap1bpp& bmp, double dpi) {
     std::vector<uint8_t> data;
     if (!ReadFile(path, data)) return "Cannot read input";
     constexpr std::array<uint8_t, 8> png_signature = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     if (data.size() >= png_signature.size() &&
         std::equal(png_signature.begin(), png_signature.end(), data.begin()))
-        return ReadPng1bpp(data, bmp, dpi);
+        return jbig2::ReadPng1bpp(data, bmp, dpi);
     return ReadPbmP4(data, bmp, dpi) ? nullptr : "Expected a 1-bit PNG or P4 PBM";
 }
 

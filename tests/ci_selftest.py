@@ -1,4 +1,5 @@
 import ctypes, os, shutil, struct, subprocess, sys, tempfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,6 +126,54 @@ def compare_check(ref_data: bytes, test_data: bytes, label: str) -> None:
         r = subprocess.run([str(TEST_EXE), "--compare", str(p_ref), str(p_tst)], capture_output=True, text=True)
         assert r.returncode == 0, f"{label}: encoder_test rc={r.returncode}\n{r.stdout}\n{r.stderr}"
         assert "0 Bit" in r.stdout, f"{label}: Bit-Abweichung!\n{r.stdout}"
+
+def test_adam7_png() -> None:
+    from PIL import Image, ImageChops
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+
+    passes = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+              (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+    cli = DLL.parent / ("jbig2-cli.exe" if _IS_WIN else "jbig2-cli")
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td)
+        for width, height, indexed in ((1, 1, False), (1, 9, True), (13, 19, False), (13, 19, True)):
+            expected = Image.new('1', (width, height))
+            expected.putdata([255 * ((x + 3 * y + x * y) % 7 < 3)
+                              for y in range(height) for x in range(width)])
+            scanlines = bytearray()
+            for start_x, start_y, step_x, step_y in passes:
+                xs = range(start_x, width, step_x)
+                if not xs:
+                    continue
+                previous = bytes((len(xs) + 7) // 8)
+                for i, y in enumerate(range(start_y, height, step_y)):
+                    row = bytearray(len(previous))
+                    for j, x in enumerate(xs):
+                        white = expected.getpixel((x, y)) != 0
+                        if white != indexed:
+                            row[j // 8] |= 0x80 >> (j % 8)
+                    if i % 2:
+                        scanlines.append(2)  # Up restarts with each pass.
+                        scanlines.extend((a - b) & 255 for a, b in zip(row, previous))
+                    else:
+                        scanlines.append(0)
+                        scanlines.extend(row)
+                    previous = row
+            data = zlib.compress(scanlines)
+            header = struct.pack('>IIBBBBB', width, height, 1, 3 if indexed else 0, 0, 0, 1)
+            source = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
+            if indexed:
+                source += chunk(b'PLTE', bytes(6)) + chunk(b'tRNS', b'\x00\xff')
+            source += chunk(b'IDAT', data[:5]) + chunk(b'IDAT', data[5:]) + chunk(b'IEND', b'')
+            (path / 'source.png').write_bytes(source)
+            subprocess.run([cli, path / 'source.png', '-o', path / 'image.jb2'], check=True)
+            subprocess.run([cli, 'decode', path / 'image.jb2', path / 'actual.png'], check=True)
+            with Image.open(path / 'actual.png') as actual:
+                assert actual.size == expected.size and ImageChops.difference(actual, expected).getbbox() is None
+    print('[OK] Adam7 grayscale and indexed 1-bit PNGs, split IDAT and empty passes')
+
 
 def test_cli_image_input() -> None:
     from PIL import Image, ImageChops, ImageDraw
@@ -264,6 +313,7 @@ def main() -> int:
     assert p6_tot < len(gbytes) + sum(len(x) for x in pbytes), 'PDF LossySafe nicht kleiner als Lossless'
     print(f'[OK] PDF-Export (3 Seiten): Globals={len(gbytes)} B | LL={len(gbytes)+sum(len(x) for x in pbytes)} B (0 Bit) | LS={p6_tot} B')
     test_cli_image_input()
+    test_adam7_png()
     test_halftone()
     test_cli_rejected_inputs()
     if _IS_WIN:
