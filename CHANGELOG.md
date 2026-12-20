@@ -4,6 +4,16 @@ All notable changes to **jbig2-tools** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.3] - 2026-12-20
+
+### Changed
+- The CLI writes full-size PNGs and thumbnails with lossless zlib level 1 compression.
+- The CLI reads 1-bit PNGs directly into packed rows, including Adam7-interlaced images. This replaces the vendored `stb_image` reader.
+
+### Tests
+- Added Adam7 regression coverage for grayscale and indexed images, transparency, small images and IDAT chunks split across the file.
+- Compared the 102-image extended corpus and 102 Adam7 variants against v3.1.2. All decoded pixels and JBIG2 streams matched.
+
 ## [3.1.2] - 2026-12-14
 
 ### Added
