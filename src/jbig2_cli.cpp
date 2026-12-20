@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,11 +19,15 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <zlib.h>
 #ifdef _WIN32
+#  include "jbig2_tiff_wic.h"
 #  include <fcntl.h>
 #  include <io.h>
+#elif defined(__linux__)
+#  include "jbig2_tiff_linux.h"
 #endif
 
 namespace {
@@ -63,6 +68,10 @@ bool EndsWithCI(const std::string& s, const std::string& suf) {
             std::tolower(static_cast<unsigned char>(suf[i]))) return false;
     }
     return true;
+}
+
+bool IsTiffPath(const std::string& path) {
+    return EndsWithCI(path, ".tif") || EndsWithCI(path, ".tiff");
 }
 
 // --- PNG writer ---
@@ -228,18 +237,23 @@ bool WritePdfDocument(const std::string& path, const std::vector<jbig2::Bitmap1b
         const uint32_t content_id = page_id + 1u;
         const uint32_t img_id = page_id + 2u;
         const auto& pg = pages[i];
-        const double w_pt = pg.width * 72.0 / (pg.dpi_x > 1.0 ? pg.dpi_x : 300.0);
-        const double h_pt = pg.height * 72.0 / (pg.dpi_y > 1.0 ? pg.dpi_y : 300.0);
+        const double w_pt = pg.width * 72.0 / (pg.dpi_x > 0.0 ? pg.dpi_x : 300.0);
+        const double h_pt = pg.height * 72.0 / (pg.dpi_y > 0.0 ? pg.dpi_y : 300.0);
+        const auto pdf_number = [](double value) {
+            std::ostringstream number;
+            number << std::fixed << std::setprecision(9) << value;
+            return number.str();
+        };
+        const auto width = pdf_number(w_pt), height = pdf_number(h_pt);
 
         std::ostringstream po;
-        po << std::fixed << std::setprecision(2)
-           << "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " << w_pt << " " << h_pt << "] "
+        po << "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " << width << " " << height << "] "
            << "/Resources << /XObject << /Im0 " << img_id << " 0 R >> >> "
            << "/Contents " << content_id << " 0 R >>";
         objs[page_id - 1u] = po.str();
 
         std::ostringstream cs;
-        cs << std::fixed << std::setprecision(2) << "q " << w_pt << " 0 0 " << h_pt << " 0 0 cm /Im0 Do Q";
+        cs << "q " << width << " 0 0 " << height << " 0 0 cm /Im0 Do Q";
         const std::string cstr = cs.str();
         objs[content_id - 1u] = "<< /Length " + std::to_string(cstr.size()) + " >>\nstream\n" + cstr + "\nendstream";
 
@@ -271,6 +285,28 @@ bool WritePdfDocument(const std::string& path, const std::vector<jbig2::Bitmap1b
     return WriteFile(path, reinterpret_cast<const uint8_t*>(pdf.data()), pdf.size());
 }
 
+std::vector<jbig2::Bitmap1bppView> PageViews(const std::vector<jbig2::Bitmap1bpp>& pages) {
+    std::vector<jbig2::Bitmap1bppView> views;
+    views.reserve(pages.size());
+    for (const auto& page : pages) {
+        views.push_back({page.pixels.data(), page.pixels.size(),
+                         page.width, page.height, page.stride, page.dpi_x, page.dpi_y});
+    }
+    return views;
+}
+
+bool AppendDecodedPages(const jbig2::Document& doc, uint32_t first, uint32_t count,
+                        std::vector<jbig2::Bitmap1bpp>& pages) {
+    constexpr size_t max_pages = 10000;
+    if (pages.size() > max_pages || count > max_pages - pages.size()) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto page = doc.DecodePage(first + i);
+        if (!page) return false;
+        pages.push_back(std::move(*page));
+    }
+    return true;
+}
+
 // --- Antialiased Area-Averaging Thumbnail (1bpp -> 8-bit Grayscale PNG) ---
 bool WriteThumbnailPng(const std::string& path, const jbig2::Bitmap1bpp& bmp, uint32_t max_size) {
     if (bmp.width == 0 || bmp.height == 0 || max_size == 0) return false;
@@ -300,7 +336,7 @@ bool WriteThumbnailPng(const std::string& path, const jbig2::Bitmap1bpp& bmp, ui
     return WritePngRaw(path, dw, dh, 8, gray.data(), dw, dw);
 }
 
-constexpr const char* kVersion = "0.3.1.3";
+constexpr const char* kVersion = "0.3.2.0";
 
 void PrintUsage() {
     std::cerr
@@ -311,7 +347,7 @@ void PrintUsage() {
         << "  jbig2-cli page1.png page2.png -o document.jb2\n"
         << "  jbig2-cli encode - -o document.jb2   Read P4 PBM from stdin\n"
         << "Options:\n"
-        << "  -o, --output PATH  Set the .jb2 or .pdf output path\n"
+        << "  -o, --output PATH  Set the .jb2, .jbig2 or .pdf output path\n"
         << "  --profile NAME     balanced (default), fast, lossy-safe, halftone\n"
         << "  --fast, --lossy-safe  Select a profile directly\n"
         << "  --dpi N            Set resolution (default: 300)\n"
@@ -319,9 +355,18 @@ void PrintUsage() {
         << "  -h, --help         Show this help\n"
         << "  --version          Show the version\n"
         << "Existing JBIG2 files:\n"
+        << "  jbig2-cli input.jb2 output.pdf [--page N] Export PDF (all pages by default)\n"
         << "  jbig2-cli info <in.jb2|-> [--verify]                   Show page information\n"
         << "  jbig2-cli decode <in.jb2|-> <out.png|out.pbm> [--page N] Export a full-size page\n"
-        << "  jbig2-cli thumb <in.jb2|-> <out.png> <max_size>         Make a first-page thumbnail\n";
+        << "  jbig2-cli decode <in.jb2|-> out.pdf [--page N]         Export PDF (all pages by default)\n"
+        << "  --page N uses the page number from info (1 is the first page).\n"
+        << "  jbig2-cli thumb <in.jb2|-> <out.png> <max_size>         Make a first-page thumbnail\n"
+        << "    Add --format png to use a thumbnail path with any extension.\n";
+#if defined(_WIN32) || defined(__linux__)
+    std::cerr << "TIFF support (Windows WIC or Linux libtiff.so.6):\n"
+        << "  jbig2-cli scan.tiff                  Encode all 1-bit TIFF pages\n"
+        << "  jbig2-cli decode scan.jb2 out.tiff [--page N] Export Group 4 TIFF (all pages by default)\n";
+#endif
 }
 
 bool SetProfile(const std::string& profile, jbig2::LosslessEncodeOptions& opts) {
@@ -336,13 +381,56 @@ bool SetProfile(const std::string& profile, jbig2::LosslessEncodeOptions& opts) 
     return true;
 }
 
+bool IsJbig2Path(const std::string& path) {
+    return EndsWithCI(path, ".jb2") || EndsWithCI(path, ".jbig2");
+}
+
 bool IsOutputPath(const std::string& path) {
-    return EndsWithCI(path, ".jb2") || EndsWithCI(path, ".jbig2") || EndsWithCI(path, ".pdf");
+    return IsJbig2Path(path) || EndsWithCI(path, ".pdf");
+}
+
+bool ParsePageNumber(std::string_view value, uint32_t& page) {
+    const auto end = value.data() + value.size();
+    const auto result = std::from_chars(value.data(), end, page);
+    if (result.ec == std::errc{} && result.ptr == end && page > 0) return true;
+    std::cerr << "Invalid page number: " << value << " (first page is 1)\n";
+    return false;
+}
+
+bool CheckPageNumber(uint32_t page, uint32_t count) {
+    if (page <= count) return true;
+    std::cerr << "Page " << page << " is out of range (document has " << count << " pages)\n";
+    return false;
+}
+
+const char* ReadTiff(const std::string& path, std::vector<jbig2::Bitmap1bpp>& pages,
+                    std::optional<double> dpi) {
+#ifdef _WIN32
+    return jbig2::ReadTiffWic(path, pages, dpi);
+#elif defined(__linux__)
+    const char* error = jbig2::ReadTiffLinux(path, pages, dpi);
+    if (!jbig2::LinuxTiffAvailable()) jbig2::PrintLinuxTiffInstallHint();
+    return error;
+#else
+    return "TIFF input is unsupported on this platform";
+#endif
+}
+
+const char* WriteTiff(const std::string& path, const jbig2::Document& doc,
+                     uint32_t first, uint32_t count) {
+#ifdef _WIN32
+    return jbig2::WriteTiffWic(path, doc, first, count);
+#elif defined(__linux__)
+    return jbig2::WriteTiffLinux(path, doc, first, count);
+#else
+    return "TIFF output is unsupported on this platform";
+#endif
 }
 
 int Encode(int argc, char** argv, bool explicit_command) {
     jbig2::LosslessEncodeOptions opts;
-    double dpi = 300.0;
+    std::optional<double> dpi_override;
+    std::optional<uint32_t> selected_page;
     std::string out_path;
     std::vector<std::string> inputs;
     for (int i = explicit_command ? 2 : 1; i < argc; ++i) {
@@ -351,19 +439,25 @@ int Encode(int argc, char** argv, bool explicit_command) {
             inputs.insert(inputs.end(), argv + i + 1, argv + argc);
             break;
         }
-        if (arg == "--profile" || arg == "--dpi" || arg == "-o" || arg == "--output") {
+        if (arg == "--profile" || arg == "--dpi" || arg == "--page" || arg == "-o" || arg == "--output") {
             if (i + 1 == argc) { std::cerr << "Missing value for " << arg << "\n"; return 1; }
             const std::string value = argv[++i];
             if (arg == "--profile") {
                 if (!SetProfile(value, opts)) { std::cerr << "Unknown profile: " << value << "\n"; return 1; }
             } else if (arg == "--dpi") {
                 size_t used = 0;
+                double dpi = 0;
                 try { dpi = std::stod(value, &used); } catch (const std::exception&) { dpi = 0; }
                 constexpr double max_dpi = std::numeric_limits<uint32_t>::max() * 0.0254;
                 if (used != value.size() || !std::isfinite(dpi) || dpi <= 0 || dpi > max_dpi) {
                     std::cerr << "Invalid DPI: " << value << "\n";
                     return 1;
                 }
+                dpi_override = dpi;
+            } else if (arg == "--page") {
+                uint32_t page = 0;
+                if (!ParsePageNumber(value, page)) return 1;
+                selected_page = page;
             } else {
                 if (value.empty()) { std::cerr << "Missing output path\n"; return 1; }
                 out_path = value;
@@ -387,8 +481,13 @@ int Encode(int argc, char** argv, bool explicit_command) {
         inputs.pop_back();
     }
     if (inputs.empty()) { PrintUsage(); return 1; }
-    if (!explicit_command && !out_path.empty() && !IsOutputPath(out_path)) {
+    if (!out_path.empty() && !IsOutputPath(out_path)) {
         std::cerr << "Expected a .jb2, .jbig2 or .pdf output path\n";
+        return 1;
+    }
+    if (selected_page && !(inputs.size() == 1 && IsJbig2Path(inputs.front()) &&
+                          EndsWithCI(out_path, ".pdf"))) {
+        std::cerr << "--page requires a single JBIG2 input and a PDF output\n";
         return 1;
     }
     if (out_path.empty()) {
@@ -409,20 +508,47 @@ int Encode(int argc, char** argv, bool explicit_command) {
         }
     }
 
-    std::vector<jbig2::Bitmap1bpp> pages(inputs.size());
-    std::vector<jbig2::Bitmap1bppView> views(inputs.size());
-    for (size_t i = 0; i < inputs.size(); ++i) {
-        auto& page = pages[i];
-        if (const char* error = ReadEncodeInput(inputs[i], page, dpi)) {
-            std::cerr << error << ": " << inputs[i] << "\n";
+    std::vector<jbig2::Bitmap1bpp> pages;
+    pages.reserve(inputs.size());
+    const bool pdf = EndsWithCI(out_path, ".pdf");
+    for (const auto& input : inputs) {
+        if (pdf && IsJbig2Path(input)) {
+            std::vector<uint8_t> data;
+            if (!ReadFile(input, data)) { std::cerr << "Cannot read: " << input << "\n"; return 2; }
+            auto doc = jbig2::Document::Open(std::move(data));
+            if (!doc) { std::cerr << "Invalid JBIG2 file: " << input << "\n"; return 3; }
+            if (selected_page && !CheckPageNumber(*selected_page, doc->PageCount())) return 3;
+            const uint32_t start = selected_page.value_or(1) - 1;
+            const uint32_t count = selected_page ? 1 : doc->PageCount();
+            const auto first = pages.size();
+            if (!AppendDecodedPages(*doc, start, count, pages)) {
+                std::cerr << "Cannot decode JBIG2 pages: " << input << "\n";
+                return 3;
+            }
+            if (dpi_override) {
+                for (size_t i = first; i < pages.size(); ++i)
+                    pages[i].dpi_x = pages[i].dpi_y = *dpi_override;
+            }
+            continue;
+        }
+        if (IsTiffPath(input)) {
+            if (const char* error = ReadTiff(input, pages, dpi_override)) {
+                std::cerr << error << ": " << input << "\n";
+                return 2;
+            }
+            continue;
+        }
+        jbig2::Bitmap1bpp page;
+        if (const char* error = ReadEncodeInput(input, page, dpi_override.value_or(300.0))) {
+            std::cerr << error << ": " << input << "\n";
             return 2;
         }
-        views[i] = {page.pixels.data(), page.pixels.size(),
-                    page.width, page.height, page.stride, page.dpi_x, page.dpi_y};
+        pages.push_back(std::move(page));
     }
 
+    const auto views = PageViews(pages);
     bool written = false;
-    if (EndsWithCI(out_path, ".pdf")) {
+    if (pdf) {
         written = WritePdfDocument(out_path, pages, jbig2::EncodePdfDocumentView(views, opts));
     } else {
         auto jb2 = jbig2::EncodeLosslessDocumentView(views, opts);
@@ -450,28 +576,66 @@ int main(int argc, char** argv) {
         if (!info) { std::cerr << "Invalid JBIG2 file\n"; return 3; }
         std::cout << "Pages: " << info->page_count << " | Sequential: " << (info->is_sequential ? "yes" : "no") << "\n";
         for (size_t i = 0; i < pages.size(); ++i)
-            std::cout << "  Page " << i << ": " << pages[i].width << "x" << pages[i].height << "\n";
+            std::cout << "  Page " << i + 1 << ": " << pages[i].width << "x" << pages[i].height << "\n";
         if (!verify) return 0;
         auto doc = jbig2::Document::Open(std::move(data));
         if (!doc) { std::cerr << "Invalid JBIG2 file\n"; return 3; }
         for (uint32_t i = 0; i < doc->PageCount(); ++i) {
-            if (!doc->DecodePage(i)) { std::cerr << "Cannot decode page " << i << "\n"; return 3; }
+            if (!doc->DecodePage(i)) { std::cerr << "Cannot decode page " << i + 1 << "\n"; return 3; }
         }
         return 0;
     }
 
     if (cmd == "decode" && argc >= 4) {
-        uint32_t page_idx = 0;
-        for (int i = 4; i + 1 < argc; ++i) {
-            if (std::string(argv[i]) == "--page") page_idx = static_cast<uint32_t>(std::stoul(argv[++i]));
+        const std::string out = argv[3];
+        const bool png = EndsWithCI(out, ".png");
+        const bool tiff = IsTiffPath(out);
+        const bool pdf = EndsWithCI(out, ".pdf");
+        if (!png && !tiff && !pdf && !EndsWithCI(out, ".pbm")) {
+            std::cerr << "Expected a .png or .pbm output path, or .tif/.tiff/.pdf\n";
+            return 1;
+        }
+#ifdef __linux__
+        if (tiff && !jbig2::LinuxTiffAvailable()) {
+            std::cerr << "TIFF output is unavailable (libtiff.so.6 could not be loaded)\n";
+            jbig2::PrintLinuxTiffInstallHint();
+            return 4;
+        }
+#endif
+        uint32_t page = 1;
+        if (argc != 4) {
+            if (argc != 6 || std::string_view(argv[4]) != "--page") { PrintUsage(); return 1; }
+            if (!ParsePageNumber(argv[5], page)) return 1;
         }
         std::vector<uint8_t> data;
         if (!ReadFile(argv[2], data)) { std::cerr << "Cannot read: " << argv[2] << "\n"; return 2; }
         auto doc = jbig2::Document::Open(std::move(data));
-        auto bmp = doc ? doc->DecodePage(page_idx) : std::nullopt;
+        if (!doc) { std::cerr << "Invalid JBIG2 file\n"; return 3; }
+        if (!CheckPageNumber(page, doc->PageCount())) return 3;
+        const uint32_t page_idx = page - 1;
+        const uint32_t count = argc == 4 ? doc->PageCount() : 1;
+        if (tiff) {
+            if (const char* error = WriteTiff(out, *doc, page_idx, count)) {
+                std::cerr << error << ": " << out << "\n";
+                return 4;
+            }
+            return 0;
+        }
+        if (pdf) {
+            std::vector<jbig2::Bitmap1bpp> pages;
+            if (!AppendDecodedPages(*doc, page_idx, count, pages)) {
+                std::cerr << "Cannot decode JBIG2 pages\n";
+                return 3;
+            }
+            if (!WritePdfDocument(out, pages, jbig2::EncodePdfDocumentView(PageViews(pages)))) {
+                std::cerr << "Cannot write: " << out << "\n";
+                return 4;
+            }
+            return 0;
+        }
+        auto bmp = doc->DecodePage(page_idx);
         if (!bmp) { std::cerr << "Decode failed\n"; return 3; }
-        const std::string out = argv[3];
-        const bool ok = EndsWithCI(out, ".png")
+        const bool ok = png
             ? WritePngRaw(out, bmp->width, bmp->height, 1, bmp->pixels.data(), (bmp->width + 7u) / 8u, bmp->stride)
             : WritePbmP4(out, *bmp);
         if (!ok) { std::cerr << "Cannot write: " << out << "\n"; return 4; }
@@ -479,13 +643,20 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "thumb" && argc >= 5) {
+        const std::string out = argv[3];
+        const bool explicit_png = argc == 7 && std::string(argv[5]) == "--format" && std::string(argv[6]) == "png";
+        if (argc != 5 && !explicit_png) { PrintUsage(); return 1; }
+        if (!explicit_png && !EndsWithCI(out, ".png")) {
+            std::cerr << "Expected a .png output path (or specify --format png)\n";
+            return 1;
+        }
         const uint32_t sz = static_cast<uint32_t>(std::stoul(argv[4]));
         std::vector<uint8_t> data;
         if (!ReadFile(argv[2], data)) { std::cerr << "Cannot read: " << argv[2] << "\n"; return 2; }
         auto doc = jbig2::Document::Open(std::move(data));
         auto bmp = doc ? doc->DecodePage(0) : std::nullopt;
         if (!bmp) { std::cerr << "Decode failed\n"; return 3; }
-        if (!WriteThumbnailPng(argv[3], *bmp, sz)) { std::cerr << "Cannot write thumbnail\n"; return 4; }
+        if (!WriteThumbnailPng(out, *bmp, sz)) { std::cerr << "Cannot write thumbnail\n"; return 4; }
         return 0;
     }
 

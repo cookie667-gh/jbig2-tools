@@ -1,4 +1,5 @@
 import ctypes, os, shutil, struct, subprocess, sys, tempfile
+import re
 import zlib
 from pathlib import Path
 
@@ -189,7 +190,7 @@ def test_cli_image_input() -> None:
 
         subprocess.run([cli, source], check=True)
         output = source.with_suffix(".jb2")
-        decoded = path / "decoded.png"
+        decoded = path / "decoded.PNG"
         subprocess.run([cli, "decode", output, decoded], check=True)
         assert decoded.stat().st_size < len(image.tobytes()), "Expected compressed 1-bit PNG"
         with Image.open(decoded) as actual:
@@ -203,6 +204,30 @@ def test_cli_image_input() -> None:
             assert actual.getpixel((0, 0)) == 255 and actual.getpixel((52, 52)) == 0
             assert thumbnail.stat().st_size < len(actual.tobytes()), "Expected compressed thumbnail PNG"
 
+        temp_preview = path / "thumbnail.tmp"
+        subprocess.run([cli, "thumb", output, temp_preview, "200", "--format", "png"], check=True)
+        assert temp_preview.read_bytes() == thumbnail.read_bytes()
+
+        decoded_pbm = path / "decoded.PBM"
+        subprocess.run([cli, "decode", output, decoded_pbm], check=True)
+        assert decoded_pbm.read_bytes().startswith(b"P4\n")
+
+        for name in ("target.jpg", "target"):
+            invalid = path / name
+            for args, message in (
+                ([source, "-o", invalid], "Expected a .jb2, .jbig2 or .pdf"),
+                (["encode", source, "-o", invalid], "Expected a .jb2, .jbig2 or .pdf"),
+                (["decode", output, invalid], "Expected a .png or .pbm"),
+                (["thumb", output, invalid, "200"], "Expected a .png"),
+            ):
+                result = subprocess.run([cli, *args], capture_output=True, text=True)
+                assert result.returncode == 1 and message in result.stderr, result.stderr
+                assert not invalid.exists()
+                invalid.write_bytes(b"existing file")
+                result = subprocess.run([cli, *args], capture_output=True, text=True)
+                assert result.returncode == 1 and invalid.read_bytes() == b"existing file"
+                invalid.unlink()
+
         indexed_source = path / "indexed.png"
         indexed = Image.new("P", (13, 9), 0)
         indexed.putpalette([255, 255, 255, 0, 0, 0])
@@ -212,11 +237,46 @@ def test_cli_image_input() -> None:
         subprocess.run([cli, source, indexed_source, "-o", multipage], check=True)
         for options in ([], ["--verify"]):
             info = subprocess.run([cli, "info", multipage, *options], check=True, capture_output=True, text=True)
-            assert "Pages: 2" in info.stdout and "Page 1: 13x9" in info.stdout
-        subprocess.run([cli, "decode", multipage, decoded, "--page", "1"], check=True)
+            assert "Pages: 2" in info.stdout and "Page 1: 400x300" in info.stdout
+            assert "Page 2: 13x9" in info.stdout
+        subprocess.run([cli, "decode", multipage, decoded, "--page", "2"], check=True)
         with Image.open(decoded) as actual:
             assert actual.size == indexed.size
             assert ImageChops.difference(actual.convert("L"), indexed.convert("L")).getbbox() is None
+
+        extracted_pdf = path / "from-jbig2.pdf"
+        selected_pdf = path / "selected.pdf"
+        subprocess.run([cli, multipage, extracted_pdf], check=True)
+        subprocess.run([cli, multipage, selected_pdf, "--page", "2"], check=True)
+        actual_pdf = selected_pdf.read_bytes()
+        subprocess.run([cli, "decode", multipage, selected_pdf, "--page", "2"], check=True)
+        assert actual_pdf == selected_pdf.read_bytes()
+        for invalid in ("0", "-1", "3", "2x", "4294967296"):
+            for args in ([multipage, selected_pdf], ["decode", multipage, selected_pdf]):
+                result = subprocess.run([cli, *args, "--page", invalid], capture_output=True, text=True)
+                assert result.returncode != 0 and selected_pdf.read_bytes() == actual_pdf
+        assert b"/Count 2" in extracted_pdf.read_bytes()
+        assert b"/Count 1" in selected_pdf.read_bytes()
+        tiny = path / "tiny.pbm"
+        tiny.write_bytes(b"P4\n1 1\n\x80")
+        tiny_jb2, tiny_pdf = path / "tiny.jb2", path / "tiny.pdf"
+        subprocess.run([cli, tiny, "--dpi", "100000", "-o", tiny_jb2], check=True)
+        subprocess.run([cli, tiny_jb2, tiny_pdf], check=True)
+        tiny_data = tiny_pdf.read_bytes()
+        media_box = re.search(rb"/MediaBox \[0 0 ([0-9.]+) ([0-9.]+)\]", tiny_data)
+        assert media_box and all(abs(float(size) - 0.00072) < 1e-8 for size in media_box.groups())
+        assert b"/Width 1 /Height 1" in tiny_data
+        extractor = shutil.which("pdfimages")
+        if extractor:
+            for document, expected in ((extracted_pdf, [image, indexed]), (selected_pdf, [indexed])):
+                prefix = path / document.stem
+                subprocess.run([extractor, "-png", document, prefix], check=True)
+                extracted = sorted(path.glob(f"{prefix.name}-*.png"))
+                assert len(extracted) == len(expected)
+                for page, source_page in zip(extracted, expected):
+                    with Image.open(page) as actual:
+                        assert actual.size == source_page.size
+                        assert ImageChops.difference(actual.convert("L"), source_page.convert("L")).getbbox() is None
 
         pdf = path / "scan.pdf"
         subprocess.run([cli, source, pdf, "--fast"], check=True)
@@ -228,11 +288,11 @@ def test_cli_image_input() -> None:
                 assert rendered.getpixel((20, 20)) == 255, "PDF background must be white"
                 assert rendered.getpixel((120, 120)) == 0, "PDF foreground must be black"
 
-        from_pipe = path / "pipe.jb2"
+        from_pipe = path / "pipe.JBIG2"
         pbm = b"P4\n400 300\n" + bytes(byte ^ 0xFF for byte in image.tobytes())
         subprocess.run([cli, "encode", "-", "-o", from_pipe], input=pbm, check=True)
         assert from_pipe.read_bytes() == output.read_bytes()
-    print("[OK] CLI 1-bit PNG input, implicit output, PDF export and PBM pipe")
+    print("[OK] CLI 1-bit PNG input, output formats, JBIG2/PDF conversions and PBM pipe")
 
 def main() -> int:
     subprocess.run([TEST_EXE, "--worker-error"], check=True)

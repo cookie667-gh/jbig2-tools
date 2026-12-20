@@ -214,11 +214,60 @@ bool IsLossySafeMatch(const Glyph& g, const Glyph& p, int ref_dx, int ref_dy,
     return true;
 }
 
+bool IsDitherLikeRow(uint32_t width, size_t runs, uint32_t singletons) {
+    return width >= 256u && uint64_t(singletons) * 100u > uint64_t(width) * 8u &&
+           uint64_t(singletons) * 100u >= uint64_t(runs) * 45u;
+}
+
+bool IsDitherLikeRow(const Bitmap1bppView& bmp, uint32_t y) {
+    const uint8_t* row = bmp.pixels + size_t(y) * bmp.stride;
+    const uint32_t bytes = (bmp.width + 7) / 8;
+    const unsigned tail = 0xffu & (0xffu << ((8 - bmp.width % 8) % 8));
+    const auto black_byte = [&](uint32_t x) {
+        return static_cast<unsigned>(row[x] ^ 0xff) & (x + 1 == bytes ? tail : 0xffu);
+    };
+    unsigned prev = 0, current = black_byte(0);
+    uint32_t runs = 0, singletons = 0;
+    for (uint32_t x = 0; x < bytes; ++x) {
+        const unsigned next = x + 1 < bytes ? black_byte(x + 1) : 0;
+        const unsigned left = (current >> 1) | ((prev & 1u) << 7);
+        const unsigned right = (current << 1) | (next >> 7);
+        const unsigned starts = current & ~left;
+        runs += std::popcount(starts);
+        singletons += std::popcount(starts & ~right);
+        prev = current;
+        current = next;
+    }
+    return IsDitherLikeRow(bmp.width, runs, singletons);
+}
+
+bool CanSkipGlyphExtraction(const Bitmap1bppView& bmp) {
+    if (bmp.width < 256u) return false;
+    const uint32_t samples = std::min(bmp.height, 16u);
+    uint32_t noisy = 0;
+    for (uint32_t i = 0; i < samples; ++i) {
+        const auto row = static_cast<uint32_t>(uint64_t(2 * i + 1) * bmp.height / (2 * samples));
+        noisy += IsDitherLikeRow(bmp, row);
+    }
+    if (noisy * 2u < samples) return false;
+
+    // The sample only triggers this check. A skip needs the same strict
+    // majority as the check in the run-labeling pass below.
+    noisy = 0;
+    for (uint32_t y = 0; y < bmp.height; ++y) {
+        noisy += IsDitherLikeRow(bmp, y);
+        if (noisy > bmp.height / 2) return true;
+        if (noisy + (bmp.height - y - 1) <= bmp.height / 2) return false;
+    }
+    return false;
+}
+
 // Run-Length-basiertes 4-Connected-Component-Labeling ohne Vollbild-Label-Array
 void ExtractGlyphsForPage(const Bitmap1bppView& bmp, uint32_t page_idx,
                           std::vector<Run>& runs, std::vector<Glyph>& out) {
     const uint32_t w = bmp.width, h = bmp.height;
     runs.clear();
+    if (CanSkipGlyphExtraction(bmp)) return;
     if (runs.capacity() < 65536) runs.reserve(65536);
 
     std::vector<uint32_t> parent(1, 0);
@@ -297,8 +346,8 @@ void ExtractGlyphsForPage(const Bitmap1bppView& bmp, uint32_t page_idx,
         for (size_t ci = cur_beg; ci < cur_end; ++ci) {
             if (runs[ci].x1 - runs[ci].x0 == 1u) row_1px++;
         }
-        if (w >= 256u && row_1px * 100u > w * 8u && row_1px * 100u >= (cur_end - cur_beg) * 45u) {
-            if (++dither_rows * 2u > h) {
+        if (IsDitherLikeRow(w, cur_end - cur_beg, row_1px)) {
+            if (++dither_rows > h / 2) {
                 return; // >50% der Gesamthoehe sind reine Dither-/Rauschzeilen
             }
         }

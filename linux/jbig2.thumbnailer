@@ -1,4 +1,4 @@
 [Thumbnailer Entry]
 TryExec=jbig2-cli
-Exec=jbig2-cli thumb %i %o %s
+Exec=jbig2-cli thumb %i %o %s --format png
 MimeType=image/x-jbig2;image/jbig2;
