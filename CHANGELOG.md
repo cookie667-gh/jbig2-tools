@@ -3,6 +3,14 @@
 All notable changes to **jbig2-tools** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.2.1] - 2026-12-20
+
+### Changed
+- The WIC encoder accepts BlackWhite sources and indexed 1-bit sources with exactly two opaque palette entries, black and white in either order. Applications must binarize RGB and grayscale sources before passing them to the WIC encoder.
+
+### Tests
+- Added native Windows regression coverage for pixel-exact output with both palette orders and rejection of RGB, grayscale, and unsuitable palettes.
+
 ## [0.3.2.0] - 2026-12-20
 
 ### Added

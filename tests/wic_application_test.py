@@ -65,6 +65,8 @@ def main() -> None:
         subprocess.run([cli, source], check=True)
         try:
             subprocess.run([regsvr32, "/s", codec], check=True)
+            subprocess.run([build / "wic_roundtrip_test.exe", "--source-formats"], check=True)
+            print("[OK] Registered WIC: BlackWhite and both opaque palette orders preserve pixels; RGB, grayscale and invalid palettes are rejected")
             subprocess.run([build / "wic_smoke_test.exe", jb2, decoded], check=True)
             with Image.open(decoded) as output:
                 assert output.size == original.size

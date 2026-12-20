@@ -33,4 +33,6 @@ if (SUCCEEDED(hr)) hr = frame->Initialize(options);
 
 Submit the pixels using `WriteSource` or `WritePixels`, commit each completed frame, then commit the encoder to write the standalone JBIG2 stream. Windows applications decide which codec-specific options to expose in their UI.
 
+`WriteSource` accepts `GUID_WICPixelFormatBlackWhite` and `GUID_WICPixelFormat1bppIndexed` with exactly two opaque palette entries, black and white in either order. The encoder normalizes the polarity of a reversed palette. Prepare RGB, grayscale or other source formats as bilevel images in the application before calling `WriteSource`. `SetPixelFormat` continues to negotiate `GUID_WICPixelFormatBlackWhite` and `WritePixels` takes packed rows in that format.
+
 For direct DLL calls with packed pixels and C-owned output buffers, see the [C API guide](C_API.md).

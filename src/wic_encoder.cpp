@@ -204,8 +204,36 @@ public:
         if (committed_) return WINCODEC_ERR_WRONGSTATE;
         if (!pIBitmapSource) return E_INVALIDARG;
 
+        WICPixelFormatGUID format{};
+        HRESULT hr = pIBitmapSource->GetPixelFormat(&format);
+        if (FAILED(hr)) return hr;
+        bool invert = false;
+        if (format == GUID_WICPixelFormat1bppIndexed) {
+            ComPtr<IWICImagingFactory> factory;
+            hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+            if (FAILED(hr)) return hr;
+            ComPtr<IWICPalette> palette;
+            hr = factory->CreatePalette(&palette);
+            if (FAILED(hr)) return hr;
+            hr = pIBitmapSource->CopyPalette(palette.Get());
+            if (FAILED(hr)) return hr;
+            UINT count = 0;
+            hr = palette->GetColorCount(&count);
+            if (FAILED(hr)) return hr;
+            if (count != 2) return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+            WICColor colors[2]{};
+            hr = palette->GetColors(2, colors, &count);
+            if (FAILED(hr)) return hr;
+            constexpr WICColor black = 0xff000000, white = 0xffffffff;
+            invert = colors[0] == white && colors[1] == black;
+            if (count != 2 || (!invert && !(colors[0] == black && colors[1] == white)))
+                return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+        } else if (format != GUID_WICPixelFormatBlackWhite) {
+            return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+        }
+
         UINT sw = 0, sh = 0;
-        HRESULT hr = pIBitmapSource->GetSize(&sw, &sh);
+        hr = pIBitmapSource->GetSize(&sw, &sh);
         if (FAILED(hr)) return hr;
 
         WICRect rc = prc ? *prc : WICRect{ 0, 0, static_cast<INT>(sw), static_cast<INT>(sh) };
@@ -220,30 +248,18 @@ public:
         } else if (static_cast<UINT>(rc.Width) != bmp_.width || static_cast<UINT>(rc.Height) != bmp_.height) {
             return E_INVALIDARG;
         }
+        cur_line_ = 0;
+        hr = pIBitmapSource->CopyPixels(&rc, bmp_.stride, static_cast<UINT>(bmp_.pixels.size()), bmp_.pixels.data());
+        if (FAILED(hr)) return hr;
+        if (invert)
+            for (auto& byte : bmp_.pixels) byte ^= 0xff;
+
         double dx = 96.0, dy = 96.0;
         if (!resolution_set_ && SUCCEEDED(pIBitmapSource->GetResolution(&dx, &dy))) {
             bmp_.dpi_x = dx; bmp_.dpi_y = dy;
         }
-
-        // Quelle ggf. automatisch nach 1bpp BlackWhite konvertieren
-        ComPtr<IWICBitmapSource> src = pIBitmapSource;
-        WICPixelFormatGUID fmt{};
-        if (SUCCEEDED(pIBitmapSource->GetPixelFormat(&fmt)) && fmt != GUID_WICPixelFormatBlackWhite) {
-            ComPtr<IWICImagingFactory> factory;
-            hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-            if (FAILED(hr)) return hr;
-            ComPtr<IWICFormatConverter> conv;
-            hr = factory->CreateFormatConverter(&conv);
-            if (FAILED(hr)) return hr;
-            hr = conv->Initialize(pIBitmapSource, GUID_WICPixelFormatBlackWhite,
-                                  WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
-            if (FAILED(hr)) return hr;
-            src = conv;
-        }
-
-        hr = src->CopyPixels(&rc, bmp_.stride, static_cast<UINT>(bmp_.pixels.size()), bmp_.pixels.data());
-        if (SUCCEEDED(hr)) cur_line_ = bmp_.height;
-        return hr;
+        cur_line_ = bmp_.height;
+        return S_OK;
     }
 
     IFACEMETHODIMP Commit() override {

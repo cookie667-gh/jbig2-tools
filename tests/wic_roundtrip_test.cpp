@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstdio>
 #include <cwchar>
 #include <cstdlib>
@@ -154,6 +155,108 @@ static HRESULT CheckFrameCommit(HMODULE codec) {
     return CheckProfileOptions(encoder.Get());
 }
 
+static HRESULT CheckSourceFormats() {
+    ComPtr<IWICImagingFactory> factory;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) return hr;
+    ComPtr<IWICBitmapEncoder> encoder;
+    hr = factory->CreateEncoder(GUID_ContainerFormatJbig2, nullptr, &encoder);
+    if (FAILED(hr)) return hr;
+    ComPtr<IStream> stream;
+    hr = CreateStreamOnHGlobal(nullptr, TRUE, &stream);
+    if (FAILED(hr)) return hr;
+    hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+    if (FAILED(hr)) return hr;
+
+    constexpr UINT width = 13, height = 3, stride = 2;
+    constexpr std::array<BYTE, stride * height> expected{0x81, 0x37, 0x5a, 0xaf, 0x00, 0xbf};
+    constexpr WICColor black = 0xff000000, white = 0xffffffff;
+    auto apply_palette = [&](IWICBitmap& bitmap, std::array<WICColor, 2> colors) -> HRESULT {
+        ComPtr<IWICPalette> palette;
+        HRESULT result = factory->CreatePalette(&palette);
+        if (FAILED(result)) return result;
+        result = palette->InitializeCustom(colors.data(), 2);
+        return FAILED(result) ? result : bitmap.SetPalette(palette.Get());
+    };
+
+    for (UINT index = 0; index < 3; ++index) {
+        ComPtr<IWICBitmapFrameEncode> frame;
+        hr = encoder->CreateNewFrame(&frame, nullptr);
+        if (FAILED(hr)) return hr;
+        hr = frame->Initialize(nullptr);
+        if (FAILED(hr)) return hr;
+        auto requested = GUID_WICPixelFormat24bppRGB;
+        hr = frame->SetPixelFormat(&requested);
+        if (FAILED(hr) || requested != GUID_WICPixelFormatBlackWhite) return E_FAIL;
+
+        if (index == 0) {
+            for (const auto& format : {GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat8bppGray}) {
+                ComPtr<IWICBitmap> unsupported;
+                hr = factory->CreateBitmap(8, 2, format, WICBitmapCacheOnLoad, &unsupported);
+                if (FAILED(hr)) return hr;
+                if (frame->WriteSource(unsupported.Get(), nullptr) != WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT)
+                    return E_FAIL;
+            }
+            ComPtr<IWICBitmap> indexed;
+            hr = factory->CreateBitmap(8, 2, GUID_WICPixelFormat1bppIndexed, WICBitmapCacheOnLoad, &indexed);
+            if (FAILED(hr)) return hr;
+            for (const auto& colors : {std::array<WICColor, 2>{black, 0xff00ff00},
+                                       std::array<WICColor, 2>{0x80000000, white},
+                                       std::array<WICColor, 2>{black, black}}) {
+                hr = apply_palette(*indexed.Get(), colors);
+                if (FAILED(hr)) return hr;
+                if (frame->WriteSource(indexed.Get(), nullptr) != WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT)
+                    return E_FAIL;
+            }
+        }
+
+        auto data = expected;
+        const bool reversed = index == 2;
+        if (reversed)
+            for (auto& byte : data) byte ^= 0xff;
+        ComPtr<IWICBitmap> input;
+        hr = factory->CreateBitmapFromMemory(width, height,
+                index ? GUID_WICPixelFormat1bppIndexed : GUID_WICPixelFormatBlackWhite,
+                stride, static_cast<UINT>(data.size()), data.data(), &input);
+        if (FAILED(hr)) return hr;
+        if (index) {
+            hr = apply_palette(*input.Get(), reversed ? std::array<WICColor, 2>{white, black}
+                                                       : std::array<WICColor, 2>{black, white});
+            if (FAILED(hr)) return hr;
+        }
+        hr = frame->WriteSource(input.Get(), nullptr);
+        if (FAILED(hr)) return hr;
+        hr = frame->Commit();
+        if (FAILED(hr)) return hr;
+    }
+
+    hr = encoder->Commit();
+    if (FAILED(hr)) return hr;
+    hr = stream->Seek(LARGE_INTEGER{}, STREAM_SEEK_SET, nullptr);
+    if (FAILED(hr)) return hr;
+    ComPtr<IWICBitmapDecoder> decoder;
+    hr = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (FAILED(hr)) return hr;
+    UINT count = 0;
+    if (FAILED(decoder->GetFrameCount(&count)) || count != 3) return E_FAIL;
+    for (UINT index = 0; index < count; ++index) {
+        ComPtr<IWICBitmapFrameDecode> frame;
+        hr = decoder->GetFrame(index, &frame);
+        if (FAILED(hr)) return hr;
+        UINT w = 0, h = 0;
+        if (FAILED(frame->GetSize(&w, &h)) || w != width || h != height) return E_FAIL;
+        std::array<BYTE, stride * height> pixels{};
+        hr = frame->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data());
+        if (FAILED(hr)) return hr;
+        for (UINT y = 0; y < height; ++y) {
+            const UINT pos = y * stride;
+            if (pixels[pos] != expected[pos] || ((pixels[pos + 1] ^ expected[pos + 1]) & 0xf8u))
+                return E_FAIL;
+        }
+    }
+    return S_OK;
+}
+
 static HRESULT CheckRegisteredRoundtrip(const wchar_t* input, const wchar_t* output, ULONG profile) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
@@ -208,6 +311,13 @@ static HRESULT CheckRegisteredRoundtrip(const wchar_t* input, const wchar_t* out
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wcscmp(argv[1], L"--source-formats") == 0) {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
+        const HRESULT hr = CheckSourceFormats();
+        CoUninitialize();
+        if (FAILED(hr)) std::wprintf(L"WIC source format test failed: 0x%08lX\n", static_cast<unsigned long>(hr));
+        return FAILED(hr) ? 1 : 0;
+    }
     if (argc == 3 && std::wcscmp(argv[1], L"--frame-commit") == 0) {
         if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
         HMODULE codec = LoadLibraryW(argv[2]);
