@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 022
 
-VERSION="${1:-0.3.2.0}"
+VERSION="${1:-0.3.2.1}"
 BUILD_DIR="${2:-build}"
 OUT_DIR="${3:-.}"
 ARCH="$(dpkg --print-architecture)"
