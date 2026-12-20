@@ -57,7 +57,7 @@ HRESULT RegisterJbig2WicCodec(HMODULE hModule) {
         ok &= SetStr(HKEY_CLASSES_ROOT, base, L"FriendlyName", friendly);
         ok &= SetStr(HKEY_CLASSES_ROOT, base, L"Author", L"jbig2-tools");
         ok &= SetStr(HKEY_CLASSES_ROOT, base, L"Vendor", kVendorGuid);
-        ok &= SetStr(HKEY_CLASSES_ROOT, base, L"Version", L"3.1.3.0");
+        ok &= SetStr(HKEY_CLASSES_ROOT, base, L"Version", L"0.3.1.3");
         ok &= SetStr(HKEY_CLASSES_ROOT, base, L"SpecVersion", L"1.0.0.0");
         ok &= SetStr(HKEY_CLASSES_ROOT, base, L"ContainerFormat", fmtGuid);
         ok &= SetStr(HKEY_CLASSES_ROOT, base, L"FileExtensions", L".jb2,.jbig2");

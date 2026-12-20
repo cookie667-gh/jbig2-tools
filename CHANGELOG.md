@@ -1,8 +1,11 @@
 # Changelog
 
 All notable changes to **jbig2-tools** are documented in this file.
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.3.1.3] - 2026-12-20
+
+The first release under the reset version numbering. The code includes the changes released as v3.1.3. Earlier release downloads are available in [jbig2-tools-legacy](https://github.com/cookie667-gh/jbig2-tools-legacy/releases).
 
 ## [3.1.3] - 2026-12-20
 
