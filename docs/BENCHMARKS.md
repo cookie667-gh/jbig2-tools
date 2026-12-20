@@ -44,6 +44,17 @@ This preparation produced the same `halftone` output as `fast` for this input se
 
 A separate application test used seven multi-page documents (100 pages). Both `balanced` and `fast` produced byte-identical streams against the baseline. The sums of five-run document medians were 1.535 → 1.516 s for `balanced` and 0.669 → 0.647 s for `fast`. The current CLI decoded all pages. The first, middle and last page of each document matched the input pixels. Seven representative crops also rendered pixel-exact through MuPDF in a multi-page PDF, and Poppler rendered that PDF without diagnostics.
 
+#### Packed PNG reader and Adam7
+
+Linux x64 with GCC 14.2 and zlib 1.3.1. The 102 prepared 1-bit PNGs were also saved as Adam7 PNGs with ImageMagick and independently checked against the source pixels. The PNG read measurements include file I/O and sum the median of five timed reads per image after a warm-up. CLI times are the totals of one invocation per image, including file I/O and `balanced` JBIG2 encoding. The two builds were alternated.
+
+| Input set | PNG read v3.1.2 | PNG read packed | CLI encode v3.1.2 | CLI encode packed |
+|---|---:|---:|---:|---:|
+| 102 non-interlaced PNGs | 1.954 s | 0.237 s | 7.629 s | 4.489 s |
+| 102 Adam7 PNGs | 3.706 s | 0.835 s | 11.695 s | 6.076 s |
+
+Decoded 1-bit buffers and JBIG2 streams matched v3.1.2 byte for byte for all 204 inputs. Each decoded PNG matched the source's visible pixels.
+
 ---
 
 ## 1. Optimization Progression (7-Page Real-World Reference Set)

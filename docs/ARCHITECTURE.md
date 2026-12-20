@@ -74,4 +74,4 @@ Optional bit `1` (`--at`) enables Adaptive Template tuning as explicit opt-in (o
 - `linux/` & `scripts/`: Debian packaging (`build-deb.sh`), Linux MIME/thumbnailer install, and Windows WIC install/uninstall PowerShell scripts.
 - `tests/`: C++ unit/WIC tests (`core_test.cpp`, `encoder_test.cpp`, `wic_*_test.cpp`) and Python self-tests/benchmarks (`ci_selftest.py`, `bench_*.py`, `inspect_segments.py`).
 
-- `third_party/stb/stb_image.h`: Vendored PNG reader compiled into the CLI with PNG-only support. A build uses the local header and can run offline.
+- `src/jbig2_png_reader.cpp`: The CLI's packed 1-bit PNG reader uses zlib for DEFLATE. Plain PNG and Adam7 use the same pass decoder. Each pass applies its own row filters. Contiguous rows are copied as packed bytes.
