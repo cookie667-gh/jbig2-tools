@@ -73,7 +73,7 @@ def main() -> None:
             subprocess.run([cli, "info", roundtrip, "--verify"], check=True)
             for page in (0, 1):
                 page_file = temp / f"roundtrip-{page}.png"
-                subprocess.run([cli, "decode", roundtrip, page_file, "--page", str(page)], check=True)
+                subprocess.run([cli, "decode", roundtrip, page_file, "--page", str(page + 1)], check=True)
                 with Image.open(page_file) as output:
                     assert output.size == original.size
                     assert ImageChops.difference(output.convert("L"), original.convert("L")).getbbox() is None

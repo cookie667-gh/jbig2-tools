@@ -34,6 +34,9 @@ jobs:
       - name: Run Registered WIC Application Test
         run: python tests/wic_application_test.py
 
+      - name: Run Native WIC TIFF Roundtrips
+        run: python tests/tiff_cli_test.py
+
       - name: Package Windows Release Zip
         shell: pwsh
         run: |
@@ -59,7 +62,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends cmake g++ ninja-build python3 python3-pil poppler-utils zlib1g-dev
+          apt-get install -y --no-install-recommends cmake g++ ninja-build python3 python3-pil poppler-utils zlib1g-dev libtiff-dev
 
       - name: Configure & Build Release
         run: |
@@ -68,6 +71,9 @@ jobs:
 
       - name: Run Automated Codec Self-Test
         run: JBIG2_BUILD_DIR=build python3 tests/ci_selftest.py
+
+      - name: Run Linux TIFF Roundtrips
+        run: JBIG2_BUILD_DIR=build python3 tests/tiff_cli_test.py
 
       - name: Package Linux Tarball & Debian .deb
         shell: bash

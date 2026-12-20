@@ -43,6 +43,11 @@ A single input without an output path creates `input.jb2` beside the source. Use
 For existing JBIG2 files, `info` shows page information (`info FILE --verify` also decodes every page), `decode` exports a full-resolution page as PNG or PBM, and `thumb` creates a preview of the first page.
 The CLI writes losslessly compressed PNGs at zlib level 1. Linux CLI binaries use the system zlib (`zlib1g` on Debian-based distributions).
 
+On Windows and Linux, `jbig2-cli scan.tiff` imports all pages from a black-and-white 1-bit TIFF. A TIFF can also be mixed with PNG or PBM inputs, or encoded to PDF. TIFF resolution is retained unless overridden with `--dpi`. `jbig2-cli decode scan.jb2 scan.tiff` exports all pages as a 1-bit CCITT Group 4 TIFF. Add `--page N` to export just one page. Windows uses the system WIC TIFF codec. Linux loads `libtiff.so.6` only when using TIFF. On Debian or Ubuntu, install the optional `libtiff6` package for TIFF support.
+TIFF orientation tags are applied as pixel rotations or reflections. The CLI keeps the image at full resolution for JBIG2, PNG, PBM, TIFF, and the raster embedded in PDF. DPI determines the physical page size. Use `thumb` to request a scaled preview.
+
+`jbig2-cli scan.jb2 scan.pdf` exports every page of a JBIG2 document. It decodes the pages and re-encodes them as PDF JBIG2 streams, with lossless encoding by default. Use `jbig2-cli scan.jb2 page-2.pdf --page 2` to export just page 2. CLI page numbers start at 1 and match the numbers shown by `info`.
+
 ## Benchmarks
 
 Measured with **`jbig2-tools` v3.1.1** (Windows x64 MSVC, single-page 1bpp via `jbig2_encode_1bpp`, 0-bit diff verified on all lossless profiles):
@@ -94,7 +99,7 @@ cmake -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scrip
 cmake --build build --config Release
 ```
 
-**Linux (GCC / Ninja)** requires the zlib development headers (`zlib1g-dev` on Debian-based distributions).
+**Linux (GCC / Ninja)** requires the zlib and libtiff development headers (`zlib1g-dev` and `libtiff-dev` on Debian-based distributions).
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
